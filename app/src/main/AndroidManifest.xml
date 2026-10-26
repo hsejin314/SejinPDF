@@ -10,6 +10,12 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
 
+    <!-- Lets the file manager check that the Google Drive app is there and open its picker. -->
+    <queries>
+        <package android:name="com.google.android.apps.docs" />
+        <provider android:authorities="com.google.android.apps.docs.storage" />
+    </queries>
+
     <application
         android:name=".SejinPdfApp"
         android:allowBackup="true"

@@ -2,6 +2,7 @@ package com.sejin.pdfviewer
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -35,6 +36,7 @@ import com.google.android.material.textfield.TextInputLayout
 import com.sejin.pdfviewer.files.FileBrowser
 import com.sejin.pdfviewer.files.FileBrowserAdapter
 import com.sejin.pdfviewer.files.FileEntry
+import com.sejin.pdfviewer.files.GoogleDrive
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -63,20 +65,22 @@ class MainActivity : AppCompatActivity() {
 
     private val openDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            // Keep access across restarts, with write access where the provider allows it, so
-            // annotations can be saved back (Google Drive uploads the change).
-            try {
-                contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
-            } catch (e: SecurityException) {
-                try {
-                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                } catch (e: SecurityException) {
-                    // The provider doesn't offer lasting access; the file still opens this time.
-                }
-            }
+            takeLastingPermission(uri)
+            openViewer(uri, fromRecents = false)
+        }
+    }
+
+    /** Picks straight from the Drive app, for when Drive is missing from the system picker. */
+    private val pickFromDrive = registerForActivityResult(
+        object : ActivityResultContracts.GetContent() {
+            override fun createIntent(context: Context, input: String): Intent =
+                super.createIntent(context, input)
+                    .setPackage(GoogleDrive.PACKAGE)
+                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        },
+    ) { uri ->
+        if (uri != null) {
+            takeLastingPermission(uri)
             openViewer(uri, fromRecents = false)
         }
     }
@@ -215,6 +219,25 @@ class MainActivity : AppCompatActivity() {
         emptyView.isVisible = files.isEmpty() && recentList.isVisible
     }
 
+    /**
+     * Keeps access across restarts, with write access where the provider allows it, so
+     * annotations can be saved back (Google Drive then uploads the change).
+     */
+    private fun takeLastingPermission(uri: Uri) {
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (e: SecurityException) {
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (e: SecurityException) {
+                // The provider doesn't offer lasting access; the file still opens this time.
+            }
+        }
+    }
+
     private fun openViewer(uri: Uri, fromRecents: Boolean) {
         val intent = Intent(this, ViewerActivity::class.java)
             .setData(uri)
@@ -287,15 +310,56 @@ class MainActivity : AppCompatActivity() {
                 currentFolder = entry.directory
                 loadFolder()
             }
-            FileEntry.Drive -> {
-                Toast.makeText(this, R.string.google_drive_hint, Toast.LENGTH_LONG).show()
-                openDocument.launch(arrayOf("application/pdf"))
-            }
+            FileEntry.Drive -> openFromDrive()
             is FileEntry.Folder -> {
                 currentFolder = entry.file
                 loadFolder()
             }
             is FileEntry.Pdf -> openViewer(Uri.fromFile(entry.file), fromRecents = false)
+        }
+    }
+
+    /** Explains how to reach Google Drive, depending on the state of the Drive app. */
+    private fun openFromDrive() {
+        val dialog = MaterialAlertDialogBuilder(this).setTitle(R.string.google_drive)
+        when (GoogleDrive.status(this)) {
+            GoogleDrive.Status.NOT_INSTALLED -> dialog
+                .setMessage(R.string.drive_not_installed)
+                .setPositiveButton(R.string.drive_install) { _, _ -> openDriveInStore() }
+                .setNegativeButton(android.R.string.cancel, null)
+            GoogleDrive.Status.DISABLED -> dialog
+                .setMessage(R.string.drive_disabled)
+                .setPositiveButton(R.string.drive_settings) { _, _ ->
+                    startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${GoogleDrive.PACKAGE}")),
+                    )
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+            GoogleDrive.Status.READY, GoogleDrive.Status.NO_PROVIDER -> dialog
+                .setMessage(R.string.drive_ready)
+                .setPositiveButton(R.string.drive_open_picker) { _, _ -> openDocument.launch(arrayOf("application/pdf")) }
+                .setNeutralButton(R.string.drive_open_app) { _, _ -> pickFromDriveApp() }
+                .setNegativeButton(android.R.string.cancel, null)
+        }
+        dialog.show()
+    }
+
+    private fun openDriveInStore() {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${GoogleDrive.PACKAGE}")))
+        } catch (e: ActivityNotFoundException) {
+            startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=${GoogleDrive.PACKAGE}")),
+            )
+        }
+    }
+
+    private fun pickFromDriveApp() {
+        try {
+            pickFromDrive.launch("application/pdf")
+        } catch (e: ActivityNotFoundException) {
+            // This Drive version doesn't take picking requests; the system picker still works.
+            openDocument.launch(arrayOf("application/pdf"))
         }
     }
 
