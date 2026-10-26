@@ -30,6 +30,9 @@ class DocumentSession(
 
     var status = Status.NOT_LOADED
     var error: PdfOpenException.Reason? = null
+
+    /** What went wrong, for the error screen. */
+    var errorDetail: String? = null
     var document: PdfDocument? = null
 
     /** A copied file waiting for a password before it can be opened. */

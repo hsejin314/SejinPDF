@@ -238,7 +238,9 @@ class PdfDocument private constructor(
         }
     }
 
-    private fun page(index: Int): Long = pages.getOrPut(index) { PdfiumNative.loadPage(handle, index) }
+    /** The loaded page, or 0 if PDFium couldn't load it (PDFium calls ignore a 0 page). */
+    private fun page(index: Int): Long =
+        pages[index] ?: PdfiumNative.loadPage(handle, index).also { if (it != 0L) pages[index] = it }
 
     /** Page space to display space. Render thread. */
     private fun displayMatrix(index: Int): Affine = displayMatrices[index] ?: run {
@@ -319,13 +321,16 @@ class PdfDocument private constructor(
                 throw PdfOpenException(PdfOpenException.Reason.NOT_FOUND, e)
             }
             val handle = PdfiumNative.openDocument(fd.fd, password)
-            if (handle <= 0L) {
+            if (handle == 0L) {
                 closeQuietly(fd)
+                val error = PdfiumNative.getOpenError()
                 throw PdfOpenException(
-                    when ((-handle).toInt()) {
-                        PdfiumNative.ERROR_PASSWORD -> PdfOpenException.Reason.PASSWORD_REQUIRED
-                        else -> PdfOpenException.Reason.UNREADABLE
+                    if (error == PdfiumNative.ERROR_PASSWORD) {
+                        PdfOpenException.Reason.PASSWORD_REQUIRED
+                    } else {
+                        PdfOpenException.Reason.UNREADABLE
                     },
+                    IOException("PDFium error $error"),
                 )
             }
             val count = PdfiumNative.getPageCount(handle)

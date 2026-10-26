@@ -13,6 +13,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
+import android.util.Log
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -297,7 +301,7 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
                 showLoading()
                 askPassword(session, wrong = false)
             }
-            DocumentSession.Status.FAILED -> showError(session.error)
+            DocumentSession.Status.FAILED -> showError(session.error, session.errorDetail)
         }
         tabsStore.save(sessions, active)
     }
@@ -386,7 +390,8 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
                     if (session === activeSession) show(session)
                     return@post
                 }
-                val reason = (result.exceptionOrNull() as? PdfOpenException)?.reason ?: PdfOpenException.Reason.UNREADABLE
+                val error = result.exceptionOrNull()
+                val reason = (error as? PdfOpenException)?.reason ?: PdfOpenException.Reason.UNREADABLE
                 if (reason == PdfOpenException.Reason.PASSWORD_REQUIRED) {
                     session.status = DocumentSession.Status.NEEDS_PASSWORD
                     if (session === activeSession) askPassword(session, wrong = password != null)
@@ -394,9 +399,11 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
                     session.workingFile = null
                     session.status = DocumentSession.Status.FAILED
                     session.error = reason
+                    session.errorDetail = describeError(error)
+                    Log.w(TAG, "Opening ${session.uri} failed", error)
                     val gone = reason == PdfOpenException.Reason.NO_ACCESS || reason == PdfOpenException.Reason.NOT_FOUND
                     if (gone && session.fromRecents) recentFiles.remove(session.uri)
-                    if (session === activeSession) showError(reason)
+                    if (session === activeSession) showError(reason, session.errorDetail)
                 }
             }
         }
@@ -428,18 +435,28 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
         onPageChanged(session.page, pageCount)
     }
 
-    private fun showError(reason: PdfOpenException.Reason?) {
+    /** Shows why a document didn't open, with [detail] in small print for bug reports. */
+    private fun showError(reason: PdfOpenException.Reason?, detail: String?) {
         controller.attach(null, null)
         pdfView.setDocument(null)
         progress.isVisible = false
         bottomContainer.visibility = View.INVISIBLE
-        errorText.setText(
+        val message = getString(
             when (reason) {
                 PdfOpenException.Reason.NO_ACCESS -> R.string.error_no_access
                 PdfOpenException.Reason.NOT_FOUND -> R.string.error_not_found
                 else -> R.string.error_unreadable
             },
         )
+        errorText.text = if (detail.isNullOrEmpty()) {
+            message
+        } else {
+            SpannableStringBuilder(message).append("\n\n").append(
+                getString(R.string.error_detail, detail),
+                RelativeSizeSpan(0.75f),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
         errorText.isVisible = true
     }
 
@@ -1004,6 +1021,7 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
 
     companion object {
         const val EXTRA_FROM_RECENTS = "com.sejin.pdfviewer.FROM_RECENTS"
+        private const val TAG = "ViewerActivity"
         private const val MAX_TABS = 8
         private const val AUTOSAVE_CHECK_MS = 2_000L
         private const val SAVE_STATUS_MS = 2_000L
@@ -1028,6 +1046,16 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
             AnnotationTool.ARROW to R.string.tool_arrow,
             AnnotationTool.NOTE to R.string.tool_note,
         )
+
+        /** The chain of causes of [error], short enough to read out in a bug report. */
+        private fun describeError(error: Throwable?): String? {
+            if (error == null) return null
+            val parts = generateSequence(error) { it.cause }
+                .take(4)
+                .map { cause -> cause.javaClass.simpleName + (cause.message?.let { ": $it" } ?: "") }
+                .toList()
+            return parts.joinToString(" ← ").take(300)
+        }
 
         /** Decodes a picked image as a software ARGB bitmap no larger than [MAX_IMAGE_SIDE]. */
         private fun decodeImage(context: android.content.Context, uri: Uri): Bitmap? = try {

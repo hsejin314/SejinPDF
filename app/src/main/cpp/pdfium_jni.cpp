@@ -23,6 +23,8 @@
 
 namespace {
 
+int g_open_error = FPDF_ERR_SUCCESS;
+
 struct Document {
   FPDF_DOCUMENT doc = nullptr;
   FPDF_FILEACCESS access{};
@@ -122,11 +124,17 @@ JNIEXPORT void JNICALL JNI_FN(initLibrary)(JNIEnv*, jclass) {
   initialized = true;
 }
 
-// Returns a document handle, or a negative FPDF_ERR_* code on failure. Reads lazily from |fd|,
-// which must stay open and unchanged until the document is closed.
+// Returns a document handle, or 0 on failure with the reason in getOpenError(). Reads lazily
+// from |fd|, which must stay open and unchanged until the document is closed.
+//
+// Handles are pointers, and on arm64 Android heap pointers carry a tag in the top byte, so a
+// valid handle is often negative as a jlong: only 0 means failure.
 JNIEXPORT jlong JNICALL JNI_FN(openDocument)(JNIEnv* env, jclass, jint fd, jstring password) {
   struct stat info{};
-  if (fstat(fd, &info) != 0 || info.st_size <= 0) return -FPDF_ERR_FILE;
+  if (fstat(fd, &info) != 0 || info.st_size <= 0) {
+    g_open_error = FPDF_ERR_FILE;
+    return 0;
+  }
   auto* document = new Document();
   document->fd = fd;
   document->access.m_FileLen = static_cast<unsigned long>(info.st_size);
@@ -138,10 +146,15 @@ JNIEXPORT jlong JNICALL JNI_FN(openDocument)(JNIEnv* env, jclass, jint fd, jstri
   if (!document->doc) {
     unsigned long error = FPDF_GetLastError();
     delete document;
-    return -static_cast<jlong>(error == FPDF_ERR_SUCCESS ? FPDF_ERR_UNKNOWN : error);
+    g_open_error = static_cast<int>(error == FPDF_ERR_SUCCESS ? FPDF_ERR_UNKNOWN : error);
+    return 0;
   }
+  g_open_error = FPDF_ERR_SUCCESS;
   return reinterpret_cast<jlong>(document);
 }
+
+// The FPDF_ERR_* code for the last failed openDocument().
+JNIEXPORT jint JNICALL JNI_FN(getOpenError)(JNIEnv*, jclass) { return g_open_error; }
 
 JNIEXPORT void JNICALL JNI_FN(closeDocument)(JNIEnv*, jclass, jlong doc) {
   auto* document = reinterpret_cast<Document*>(doc);

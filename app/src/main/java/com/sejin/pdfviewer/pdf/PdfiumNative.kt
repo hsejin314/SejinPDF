@@ -32,8 +32,14 @@ internal object PdfiumNative {
 
     @JvmStatic external fun initLibrary()
 
-    /** Returns a document handle, or a negative PDFium error code. [fd] must stay open. */
+    /**
+     * Returns a document handle, or 0 on failure (see [getOpenError]). [fd] must stay open.
+     * Handles are tagged pointers and may be negative; only 0 means failure.
+     */
     @JvmStatic external fun openDocument(fd: Int, password: String?): Long
+
+    /** The PDFium error code of the last failed [openDocument]. */
+    @JvmStatic external fun getOpenError(): Int
 
     @JvmStatic external fun closeDocument(doc: Long)
 
