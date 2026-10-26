@@ -11,7 +11,7 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.Rect
+import android.graphics.PointF
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
@@ -32,12 +32,15 @@ import kotlin.math.sqrt
 
 /**
  * Shows every page of a [PdfDocument] in one vertical strip, with pinch zoom, double-tap zoom,
- * panning and fling.
+ * panning, fling and 90° view rotation.
  *
  * Pages are laid out to fit the view's width (zoom 1). Each page is rendered once at that size
  * and cached. When zoomed in, a screen-sized "detail" bitmap of just the visible area is
  * rendered at full resolution once the gesture settles and drawn over the cached pages, so text
  * stays sharp without rendering whole pages at high zoom.
+ *
+ * Drawing input (pen strokes and other annotation gestures) is handed to an [InputHandler];
+ * this view keeps panning and zooming for the touches the handler doesn't claim.
  */
 class PdfDocumentView @JvmOverloads constructor(
     context: Context,
@@ -49,7 +52,32 @@ class PdfDocumentView @JvmOverloads constructor(
         fun onSingleTap()
     }
 
+    /** Receives touches meant for annotating rather than navigating. */
+    interface InputHandler {
+        /** Whether the pointer at [pointerIndex] (just pressed) starts a drawing gesture. */
+        fun wantsGesture(event: MotionEvent, pointerIndex: Int): Boolean
+
+        /** Whether a touch starting at [pointerIndex] is probably a resting palm, to be ignored. */
+        fun isPalm(event: MotionEvent, pointerIndex: Int): Boolean
+
+        /** Every event of a drawing gesture; the gesture follows pointer [pointerId]. */
+        fun onGestureEvent(event: MotionEvent, pointerId: Int)
+
+        fun onHover(event: MotionEvent)
+
+        /** A navigation tap that wasn't a double tap. Returns whether it was used. */
+        fun onTap(x: Float, y: Float): Boolean
+
+        /** Called after pages and before the scroll position changes; draws in-progress input. */
+        fun drawOverlay(canvas: Canvas)
+
+        /** Page [index] was drawn from fresh content. */
+        fun onPageRendered(index: Int)
+    }
+
     var listener: Listener? = null
+
+    var inputHandler: InputHandler? = null
 
     /** Index of the page in the middle of the screen. */
     var currentPage = 0
@@ -66,10 +94,15 @@ class PdfDocumentView @JvmOverloads constructor(
             invalidate()
         }
 
+    /** Clockwise rotation of every page, in degrees: 0, 90, 180 or 270. */
+    var pageRotation = 0
+        private set
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pageGap = PAGE_GAP_DP * resources.displayMetrics.density
 
-    private var document: PdfDocument? = null
+    var document: PdfDocument? = null
+        private set
 
     /**
      * Bumped whenever rendered bitmaps go stale (new document or new page layout), so results
@@ -78,10 +111,15 @@ class PdfDocumentView @JvmOverloads constructor(
     @Volatile
     private var renderEpoch = 0
 
+    /** Bumped whenever annotations change; every bitmap records the value it was rendered at. */
+    private var contentVersion = 0
+    private val requiredVersions = HashMap<Int, Int>()
+
     // Page layout at zoom 1, in pixels: every page spans x in [0, layoutWidth].
     private var layoutWidth = 0
     private var pageTops = FloatArray(0)
     private var pageHeights = FloatArray(0)
+    private var pageScales = FloatArray(0)
     private var contentHeight = 0f
 
     // Screen space covered by overlaid toolbars; the ends of the document can scroll clear of them.
@@ -96,8 +134,10 @@ class PdfDocumentView @JvmOverloads constructor(
     /** Page to jump to once the view has a size. */
     private var pendingPage = -1
 
-    private val pageCache = object : LruCache<Int, Bitmap>(PAGE_CACHE_BYTES) {
-        override fun sizeOf(key: Int, value: Bitmap): Int = value.allocationByteCount
+    private class PageBitmap(val bitmap: Bitmap, val version: Int)
+
+    private val pageCache = object : LruCache<Int, PageBitmap>(PAGE_CACHE_BYTES) {
+        override fun sizeOf(key: Int, value: PageBitmap): Int = value.bitmap.allocationByteCount
     }
     private val pendingRenders = HashSet<Int>()
     private val failedRenders = HashSet<Int>()
@@ -115,14 +155,15 @@ class PdfDocumentView @JvmOverloads constructor(
         val offsetX: Float,
         val offsetY: Float,
         val epoch: Int,
+        val version: Int,
+        val pages: Set<Int>,
     )
-
-    private class DetailPage(val index: Int, val rect: RectF, val pointWidth: Float, val pointHeight: Float)
 
     private var detail: Detail? = null
 
     @Volatile
     private var detailSeq = 0
+    private var detailForced = false
     private val detailRunnable = Runnable { requestDetail() }
 
     private val pagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -133,6 +174,10 @@ class PdfDocumentView @JvmOverloads constructor(
     private val scroller = OverScroller(context)
     private var zoomAnimator: ValueAnimator? = null
     private var scaledDuringDoubleTap = false
+
+    // Touch routing between navigation and the input handler.
+    private var drawingPointerId = NO_POINTER
+    private var ignoringGesture = false
 
     private val scaleDetector = ScaleGestureDetector(
         context,
@@ -184,7 +229,7 @@ class PdfDocumentView @JvmOverloads constructor(
             }
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                listener?.onSingleTap()
+                if (inputHandler?.onTap(e.x, e.y) != true) listener?.onSingleTap()
                 return true
             }
 
@@ -203,8 +248,9 @@ class PdfDocumentView @JvmOverloads constructor(
         },
     )
 
-    fun setDocument(document: PdfDocument?, initialPage: Int = 0) {
+    fun setDocument(document: PdfDocument?, initialPage: Int = 0, rotation: Int = 0) {
         this.document = document
+        pageRotation = rotation
         zoomAnimator?.cancel()
         scroller.forceFinished(true)
         zoom = 1f
@@ -213,7 +259,9 @@ class PdfDocumentView @JvmOverloads constructor(
         currentPage = -1
         pageTops = FloatArray(0)
         pageHeights = FloatArray(0)
+        pageScales = FloatArray(0)
         contentHeight = 0f
+        requiredVersions.clear()
         resetRenders()
         pendingPage = if (document != null) initialPage.coerceIn(0, document.pageCount - 1) else -1
         if (document != null && width > 0) {
@@ -221,6 +269,19 @@ class PdfDocumentView @JvmOverloads constructor(
             showPendingPage()
         }
         invalidate()
+    }
+
+    /** Rotates every page by [degrees] clockwise (a multiple of 90), keeping the current page in view. */
+    fun rotatePages(degrees: Int) {
+        val normalized = ((degrees % 360) + 360) % 360
+        if (normalized == pageRotation) return
+        pageRotation = normalized
+        val document = document ?: return
+        if (pageTops.isEmpty()) return
+        val page = currentPage.coerceIn(0, document.pageCount - 1)
+        zoom = 1f
+        computeLayout()
+        goToPage(page)
     }
 
     /** Reserves [top] and [bottom] pixels of the view for overlaid toolbars. */
@@ -248,6 +309,54 @@ class PdfDocumentView @JvmOverloads constructor(
         onViewportChanged()
     }
 
+    /**
+     * Marks page [index] as changed so it is rendered again, keeping the old picture until the
+     * new one is ready. Returns the content version the new picture will carry.
+     */
+    fun refreshPage(index: Int): Int {
+        contentVersion++
+        requiredVersions[index] = contentVersion
+        failedRenders.remove(index)
+        detailForced = true
+        mainHandler.removeCallbacks(detailRunnable)
+        mainHandler.post(detailRunnable)
+        invalidate()
+        return contentVersion
+    }
+
+    /** The content version of what is on screen for page [index], or -1 if nothing is. */
+    fun visibleContentVersion(index: Int): Int {
+        val detail = detail
+        if (detail != null && detail.epoch == renderEpoch && index in detail.pages) return detail.version
+        return pageCache.get(index)?.version ?: -1
+    }
+
+    /** The page under screen point (x, y), or -1 if it falls between or beside pages. */
+    fun pageAt(x: Float, y: Float): Int {
+        if (pageTops.isEmpty()) return -1
+        val layoutX = (x + offsetX) / zoom
+        val layoutY = (y + offsetY) / zoom
+        if (layoutX < 0f || layoutX > layoutWidth) return -1
+        val page = pageIndexAt(layoutY)
+        return if (layoutY >= pageTops[page] && layoutY <= pageTops[page] + pageHeights[page]) page else -1
+    }
+
+    /** Maps display-space points of page [index] to the screen. */
+    fun displayToScreen(index: Int): Affine = displayToLayout(index).then(layoutToScreen())
+
+    /** Converts screen point (x, y) to display space of page [index]. */
+    fun screenToDisplay(index: Int, x: Float, y: Float, out: PointF): PointF {
+        val inverse = displayToScreen(index).inverted()
+        out.set(inverse.mapX(x, y), inverse.mapY(x, y))
+        return out
+    }
+
+    /** Displayed width of page [index] in points, before this view's rotation. */
+    fun displayWidth(index: Int): Float = document?.pageWidth(index) ?: 0f
+
+    /** Displayed height of page [index] in points, before this view's rotation. */
+    fun displayHeight(index: Int): Float = document?.pageHeight(index) ?: 0f
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (document == null || w == 0) return
@@ -272,9 +381,97 @@ class PdfDocumentView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val handler = inputHandler
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                drawingPointerId = NO_POINTER
+                ignoringGesture = false
+                if (handler != null && document != null) {
+                    if (handler.wantsGesture(event, 0)) {
+                        startDrawing(event, 0, handler, cancelNavigation = false)
+                        return true
+                    }
+                    if (handler.isPalm(event, 0)) {
+                        ignoringGesture = true
+                        return true
+                    }
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (drawingPointerId != NO_POINTER) {
+                    val drawingIndex = event.findPointerIndex(drawingPointerId)
+                    val fingerDrawing = drawingIndex >= 0 && event.getToolType(drawingIndex) == MotionEvent.TOOL_TYPE_FINGER
+                    if (!fingerDrawing || event.getToolType(event.actionIndex) != MotionEvent.TOOL_TYPE_FINGER) return true
+                    // A second finger means the user wants to scroll or zoom, not draw: drop the
+                    // stroke and replay the touch to the navigation detectors.
+                    val cancel = MotionEvent.obtain(event)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    handler?.onGestureEvent(cancel, drawingPointerId)
+                    cancel.recycle()
+                    drawingPointerId = NO_POINTER
+                    val down = MotionEvent.obtain(
+                        event.downTime, event.eventTime, MotionEvent.ACTION_DOWN,
+                        event.getX(drawingIndex), event.getY(drawingIndex), event.metaState,
+                    )
+                    scaleDetector.onTouchEvent(down)
+                    gestureDetector.onTouchEvent(down)
+                    down.recycle()
+                    scaleDetector.onTouchEvent(event)
+                    gestureDetector.onTouchEvent(event)
+                    return true
+                }
+                val index = event.actionIndex
+                // A pen landing while a finger (often the palm) is already down takes over.
+                if (handler != null && document != null && handler.wantsGesture(event, index)) {
+                    startDrawing(event, index, handler, cancelNavigation = !ignoringGesture)
+                    return true
+                }
+                if (ignoringGesture) return true
+            }
+            else -> {
+                if (drawingPointerId != NO_POINTER) {
+                    handler?.onGestureEvent(event, drawingPointerId)
+                    val ended = event.actionMasked == MotionEvent.ACTION_UP ||
+                        event.actionMasked == MotionEvent.ACTION_CANCEL ||
+                        (event.actionMasked == MotionEvent.ACTION_POINTER_UP &&
+                            event.getPointerId(event.actionIndex) == drawingPointerId)
+                    if (ended) {
+                        drawingPointerId = NO_POINTER
+                        // Fingers still resting on the screen shouldn't start scrolling.
+                        ignoringGesture = event.actionMasked == MotionEvent.ACTION_POINTER_UP
+                    }
+                    return true
+                }
+                if (ignoringGesture) {
+                    if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        ignoringGesture = false
+                    }
+                    return true
+                }
+            }
+        }
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
         return true
+    }
+
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        inputHandler?.onHover(event)
+        return super.onHoverEvent(event)
+    }
+
+    private fun startDrawing(event: MotionEvent, pointerIndex: Int, handler: InputHandler, cancelNavigation: Boolean) {
+        if (cancelNavigation) {
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            scaleDetector.onTouchEvent(cancel)
+            gestureDetector.onTouchEvent(cancel)
+            cancel.recycle()
+        }
+        zoomAnimator?.cancel()
+        scroller.forceFinished(true)
+        drawingPointerId = event.getPointerId(pointerIndex)
+        handler.onGestureEvent(event, drawingPointerId)
     }
 
     override fun computeScroll() {
@@ -303,9 +500,9 @@ class PdfDocumentView @JvmOverloads constructor(
         val last = pageIndexAt((offsetY + height) / zoom)
         for (i in first..last) {
             pageRectOnScreen(i, pageRect)
-            val bitmap = pageCache.get(i)
-            if (bitmap != null) {
-                canvas.drawBitmap(bitmap, null, pageRect, pagePaint)
+            val cached = pageCache.get(i)
+            if (cached != null) {
+                canvas.drawBitmap(cached.bitmap, null, pageRect, pagePaint)
             } else {
                 canvas.drawRect(pageRect, placeholderPaint)
             }
@@ -319,6 +516,7 @@ class PdfDocumentView @JvmOverloads constructor(
             canvas.drawBitmap(detail.bitmap, detailMatrix, pagePaint)
         }
 
+        inputHandler?.drawOverlay(canvas)
         requestPages(document, first, last)
     }
 
@@ -331,22 +529,44 @@ class PdfDocumentView @JvmOverloads constructor(
         detailSeq++
     }
 
+    private fun rotatedWidth(index: Int): Float {
+        val document = document ?: return 1f
+        return if (pageRotation % 180 == 0) document.pageWidth(index) else document.pageHeight(index)
+    }
+
+    private fun rotatedHeight(index: Int): Float {
+        val document = document ?: return 1f
+        return if (pageRotation % 180 == 0) document.pageHeight(index) else document.pageWidth(index)
+    }
+
     private fun computeLayout() {
         val document = document ?: return
         layoutWidth = width
         val count = document.pageCount
         pageTops = FloatArray(count)
         pageHeights = FloatArray(count)
+        pageScales = FloatArray(count)
         var y = pageGap
         for (i in 0 until count) {
-            val height = layoutWidth * document.pageHeight(i) / document.pageWidth(i)
+            val scale = layoutWidth / rotatedWidth(i)
+            pageScales[i] = scale
             pageTops[i] = y
-            pageHeights[i] = height
-            y += height + pageGap
+            pageHeights[i] = rotatedHeight(i) * scale
+            y += pageHeights[i] + pageGap
         }
         contentHeight = y
         resetRenders()
     }
+
+    /** Display space of page [index] to layout pixels (zoom 1, before scrolling). */
+    private fun displayToLayout(index: Int): Affine {
+        val document = document ?: return Affine.IDENTITY
+        val scale = pageScales[index]
+        return Affine.rotation(pageRotation, document.pageWidth(index), document.pageHeight(index))
+            .then(Affine(scale, 0f, 0f, scale, 0f, pageTops[index]))
+    }
+
+    private fun layoutToScreen() = Affine(zoom, 0f, 0f, zoom, -offsetX, -offsetY)
 
     private fun showPendingPage() {
         val page = pendingPage
@@ -476,7 +696,9 @@ class PdfDocumentView @JvmOverloads constructor(
     }
 
     private fun requestPage(document: PdfDocument, index: Int) {
-        if (index in failedRenders || pageCache.get(index) != null || !pendingRenders.add(index)) return
+        val required = requiredVersions[index] ?: 0
+        val cached = pageCache.get(index)
+        if (index in failedRenders || (cached != null && cached.version >= required) || !pendingRenders.add(index)) return
 
         // Cap the bitmap size so very long pages don't exhaust memory or exceed texture limits.
         val pageWidth = layoutWidth.toFloat()
@@ -486,22 +708,30 @@ class PdfDocumentView @JvmOverloads constructor(
         if (pageHeight * scale > MAX_BITMAP_SIDE) scale = MAX_BITMAP_SIDE / pageHeight
         val bitmapWidth = max(1, (pageWidth * scale).roundToInt())
         val bitmapHeight = max(1, (pageHeight * scale).roundToInt())
+        val transform = Affine.rotation(pageRotation, document.pageWidth(index), document.pageHeight(index))
+            .then(Affine.scale(pageScales[index] * bitmapWidth / pageWidth, pageScales[index] * bitmapHeight / pageHeight))
 
         val epoch = renderEpoch
+        val version = contentVersion
         document.execute {
             val skipped = epoch != renderEpoch || index < wantedFirst || index > wantedLast
-            val bitmap = if (skipped) null else renderPageBitmap(document, index, bitmapWidth, bitmapHeight)
-            mainHandler.post { onPageRendered(epoch, index, bitmap, skipped) }
+            val bitmap = if (skipped) {
+                null
+            } else {
+                renderBitmap(document, bitmapWidth, bitmapHeight, listOf(RenderRequest(index, transform, 0, 0, bitmapWidth, bitmapHeight)))
+            }
+            mainHandler.post { onPageRendered(epoch, index, version, bitmap, skipped) }
         }
     }
 
-    private fun onPageRendered(epoch: Int, index: Int, bitmap: Bitmap?, skipped: Boolean) {
+    private fun onPageRendered(epoch: Int, index: Int, version: Int, bitmap: Bitmap?, skipped: Boolean) {
         if (epoch != renderEpoch) return
         pendingRenders.remove(index)
         when {
             bitmap != null -> {
-                pageCache.put(index, bitmap)
+                pageCache.put(index, PageBitmap(bitmap, version))
                 invalidate()
+                inputHandler?.onPageRendered(index)
             }
             // It may have scrolled back into view while it waited; draw again to re-request it.
             skipped -> if (index in wantedFirst..wantedLast) invalidate()
@@ -520,6 +750,7 @@ class PdfDocumentView @JvmOverloads constructor(
         if (zoom <= 1.01f) {
             // Cached pages are already rendered at this size.
             detailSeq++
+            detailForced = false
             if (detail != null) {
                 detail = null
                 invalidate()
@@ -531,78 +762,51 @@ class PdfDocumentView @JvmOverloads constructor(
             return
         }
         val current = detail
-        if (current != null && current.epoch == renderEpoch && current.zoom == zoom &&
+        if (!detailForced && current != null && current.epoch == renderEpoch && current.zoom == zoom &&
             current.offsetX == offsetX && current.offsetY == offsetY
         ) {
             return
         }
+        detailForced = false
 
         val seq = ++detailSeq
         val epoch = renderEpoch
+        val version = contentVersion
         val viewWidth = width
         val viewHeight = height
         val detailZoom = zoom
         val detailOffsetX = offsetX
         val detailOffsetY = offsetY
-        val pages = ArrayList<DetailPage>()
+        val requests = ArrayList<RenderRequest>()
+        val pages = HashSet<Int>()
         for (i in pageIndexAt(offsetY / zoom)..pageIndexAt((offsetY + height) / zoom)) {
-            val rect = RectF()
-            pageRectOnScreen(i, rect)
-            if (rect.bottom > 0f && rect.top < viewHeight) {
-                pages.add(DetailPage(i, rect, document.pageWidth(i), document.pageHeight(i)))
-            }
+            pageRectOnScreen(i, pageRect)
+            if (pageRect.bottom <= 0f || pageRect.top >= viewHeight) continue
+            pages.add(i)
+            requests.add(
+                RenderRequest(
+                    i, displayToScreen(i),
+                    max(0, floor(pageRect.left).toInt()), max(0, floor(pageRect.top).toInt()),
+                    min(viewWidth, ceil(pageRect.right).toInt()), min(viewHeight, ceil(pageRect.bottom).toInt()),
+                ),
+            )
         }
 
         document.execute {
-            val bitmap = renderDetail(document, seq, viewWidth, viewHeight, pages) ?: return@execute
+            if (seq != detailSeq) return@execute
+            val bitmap = renderBitmap(document, viewWidth, viewHeight, requests) ?: return@execute
             mainHandler.post {
                 if (seq == detailSeq && epoch == renderEpoch) {
-                    detail = Detail(bitmap, detailZoom, detailOffsetX, detailOffsetY, epoch)
+                    detail = Detail(bitmap, detailZoom, detailOffsetX, detailOffsetY, epoch, version, pages)
                     invalidate()
+                    for (page in pages) inputHandler?.onPageRendered(page)
                 }
             }
         }
     }
 
-    /** Runs on the render thread. Returns null if a newer request superseded this one. */
-    private fun renderDetail(
-        document: PdfDocument,
-        seq: Int,
-        viewWidth: Int,
-        viewHeight: Int,
-        pages: List<DetailPage>,
-    ): Bitmap? {
-        if (seq != detailSeq) return null
-        return try {
-            val bitmap = Bitmap.createBitmap(viewWidth, viewHeight, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            val paper = Paint().apply { color = Color.WHITE }
-            val clip = Rect()
-            val transform = Matrix()
-            for (page in pages) {
-                if (seq != detailSeq) return null
-                val rect = page.rect
-                clip.set(
-                    max(0, floor(rect.left).toInt()),
-                    max(0, floor(rect.top).toInt()),
-                    min(viewWidth, ceil(rect.right).toInt()),
-                    min(viewHeight, ceil(rect.bottom).toInt()),
-                )
-                if (clip.isEmpty) continue
-                canvas.drawRect(clip, paper)
-                transform.setScale(rect.width() / page.pointWidth, rect.height() / page.pointHeight)
-                transform.postTranslate(rect.left, rect.top)
-                document.renderPage(page.index, bitmap, clip, transform)
-            }
-            bitmap
-        } catch (e: Exception) {
-            null
-        } catch (e: OutOfMemoryError) {
-            null
-        }
-    }
-
     companion object {
+        private const val NO_POINTER = -1
         private const val PAGE_GAP_DP = 8f
         private const val MIN_ZOOM = 1f
         private const val MAX_ZOOM = 6f
@@ -629,11 +833,9 @@ class PdfDocumentView @JvmOverloads constructor(
         /** What white paper looks like through [NIGHT_MODE_FILTER]. */
         val NIGHT_MODE_PAPER = Color.rgb(26, 26, 26)
 
-        private fun renderPageBitmap(document: PdfDocument, index: Int, width: Int, height: Int): Bitmap? = try {
-            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
-                it.eraseColor(Color.WHITE)
-                document.renderPage(index, it, null, null)
-            }
+        /** Runs on the render thread. */
+        private fun renderBitmap(document: PdfDocument, width: Int, height: Int, requests: List<RenderRequest>): Bitmap? = try {
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { document.render(it, requests) }
         } catch (e: Exception) {
             null
         } catch (e: OutOfMemoryError) {

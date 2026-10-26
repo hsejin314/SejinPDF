@@ -1,10 +1,22 @@
 package com.sejin.pdfviewer
 
+import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -18,24 +30,63 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+import com.google.android.material.tabs.TabLayout
+import com.google.android.material.textfield.TextInputLayout
+import com.sejin.pdfviewer.files.FileBrowser
+import com.sejin.pdfviewer.files.FileBrowserAdapter
+import com.sejin.pdfviewer.files.FileEntry
+import java.io.File
+import java.util.concurrent.Executors
 
-/** Home screen: the recently opened files and a button to open a new one. */
+/** Home screen: recently opened files, a file manager for the phone's storage, and a button to open a PDF. */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var recentFiles: RecentFilesStore
-    private lateinit var adapter: RecentFilesAdapter
+    private lateinit var recentAdapter: RecentFilesAdapter
+    private lateinit var fileAdapter: FileBrowserAdapter
+    private lateinit var recentList: RecyclerView
     private lateinit var emptyView: View
+    private lateinit var filesPanel: View
+    private lateinit var pathBar: View
+    private lateinit var folderPath: TextView
+    private lateinit var filesList: RecyclerView
+    private lateinit var filesEmpty: View
+    private lateinit var permissionCard: View
+    private lateinit var homeTabs: TabLayout
+
+    /** The folder being browsed, or null for the list of storage volumes. */
+    private var currentFolder: File? = null
+    private var currentRoot: FileEntry.Root? = null
+    private var listRequest = 0
+    private val fileLoader = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val openDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            // Keep access across restarts, with write access where the provider allows it, so
+            // annotations can be saved back (Google Drive uploads the change).
             try {
-                // Keep access across restarts so the file can be reopened from the recent list.
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
             } catch (e: SecurityException) {
-                // The provider doesn't offer lasting access; the file still opens this time.
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (e: SecurityException) {
+                    // The provider doesn't offer lasting access; the file still opens this time.
+                }
             }
             openViewer(uri, fromRecents = false)
         }
+    }
+
+    private val requestLegacyStorage = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        loadFolder()
+    }
+
+    private val browseBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = goUp()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,9 +98,16 @@ class MainActivity : AppCompatActivity() {
         val root = findViewById<View>(R.id.root)
         val appBar = findViewById<View>(R.id.app_bar)
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
-        val list = findViewById<RecyclerView>(R.id.recent_list)
         val openButton = findViewById<ExtendedFloatingActionButton>(R.id.open_button)
+        recentList = findViewById(R.id.recent_list)
         emptyView = findViewById(R.id.empty_view)
+        filesPanel = findViewById(R.id.files_panel)
+        pathBar = findViewById(R.id.path_bar)
+        folderPath = findViewById(R.id.folder_path)
+        filesList = findViewById(R.id.files_list)
+        filesEmpty = findViewById(R.id.files_empty)
+        permissionCard = findViewById(R.id.permission_card)
+        homeTabs = findViewById(R.id.home_tabs)
 
         toolbar.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -65,26 +123,52 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        adapter = RecentFilesAdapter(
+        recentAdapter = RecentFilesAdapter(
             recentFiles,
             onClick = { openViewer(it.uri, fromRecents = true) },
-            onLongClick = { view, file -> showItemMenu(view, file) },
+            onLongClick = { view, file -> showRecentMenu(view, file) },
         )
-        list.layoutManager = LinearLayoutManager(this)
-        list.adapter = adapter
-        list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+        recentList.layoutManager = LinearLayoutManager(this)
+        recentList.adapter = recentAdapter
+
+        fileAdapter = FileBrowserAdapter(onClick = ::onEntryClicked, onMore = ::showEntryMenu)
+        filesList.layoutManager = LinearLayoutManager(this)
+        filesList.adapter = fileAdapter
+        findViewById<View>(R.id.folder_up).setOnClickListener { goUp() }
+        findViewById<View>(R.id.sort_button).setOnClickListener { showSortDialog() }
+        findViewById<View>(R.id.permission_button).setOnClickListener { requestStorageAccess() }
+
+        val shrinkOnScroll = object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                 if (dy > 0) openButton.shrink() else if (dy < 0) openButton.extend()
             }
-        })
+        }
+        recentList.addOnScrollListener(shrinkOnScroll)
+        filesList.addOnScrollListener(shrinkOnScroll)
         openButton.setOnClickListener { openDocument.launch(arrayOf("application/pdf")) }
+
+        homeTabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
+            override fun onTabSelected(tab: TabLayout.Tab) = showTab(tab.position)
+
+            override fun onTabUnselected(tab: TabLayout.Tab) {}
+
+            override fun onTabReselected(tab: TabLayout.Tab) {}
+        })
+        onBackPressedDispatcher.addCallback(this, browseBack)
+
+        savedInstanceState?.getString(STATE_FOLDER)?.let { currentFolder = File(it) }
+        val tab = savedInstanceState?.getInt(STATE_TAB) ?: 0
+        homeTabs.getTabAt(tab)?.select()
+        showTab(tab)
 
         val fabMargin = resources.getDimensionPixelSize(R.dimen.fab_margin)
         val listBottomPadding = resources.getDimensionPixelSize(R.dimen.list_bottom_padding)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             appBar.setPadding(bars.left, bars.top, bars.right, 0)
-            list.setPadding(bars.left, 0, bars.right, listBottomPadding + bars.bottom)
+            recentList.setPadding(bars.left, 0, bars.right, listBottomPadding + bars.bottom)
+            filesList.setPadding(bars.left, 0, bars.right, listBottomPadding + bars.bottom)
+            pathBar.setPadding(bars.left, 0, bars.right, 0)
             openButton.updateLayoutParams<ViewGroup.MarginLayoutParams> {
                 bottomMargin = fabMargin + bars.bottom
                 rightMargin = fabMargin + bars.right
@@ -95,34 +179,218 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        refresh()
+        refreshRecents()
+        // The storage permission may have just been granted in Settings.
+        if (filesPanel.isVisible) loadFolder()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_TAB, homeTabs.selectedTabPosition.coerceAtLeast(0))
+        currentFolder?.let { outState.putString(STATE_FOLDER, it.path) }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        adapter.shutdown()
+        recentAdapter.shutdown()
+        fileLoader.shutdownNow()
     }
 
-    private fun refresh() {
+    private fun showTab(position: Int) {
+        val files = position == 1
+        recentList.isVisible = !files
+        filesPanel.isVisible = files
+        if (files) {
+            emptyView.isVisible = false
+            loadFolder()
+        } else {
+            refreshRecents()
+        }
+        updateBrowseBack()
+    }
+
+    private fun refreshRecents() {
         val files = recentFiles.load()
-        adapter.submit(files)
-        emptyView.isVisible = files.isEmpty()
+        recentAdapter.submit(files)
+        emptyView.isVisible = files.isEmpty() && recentList.isVisible
     }
 
     private fun openViewer(uri: Uri, fromRecents: Boolean) {
         val intent = Intent(this, ViewerActivity::class.java)
             .setData(uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             .putExtra(ViewerActivity.EXTRA_FROM_RECENTS, fromRecents)
         startActivity(intent)
     }
 
-    private fun showItemMenu(anchor: View, file: RecentFile) {
+    // region File manager
+
+    private fun hasStorageAccess(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+    } else {
+        checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestStorageAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+            } catch (e: ActivityNotFoundException) {
+                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }
+        } else {
+            requestLegacyStorage.launch(
+                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE),
+            )
+        }
+    }
+
+    private fun loadFolder() {
+        val granted = hasStorageAccess()
+        permissionCard.isVisible = !granted
+        val folder = currentFolder
+        pathBar.isVisible = granted && folder != null
+        if (!granted) {
+            fileAdapter.submit(listOf(FileEntry.Drive))
+            filesEmpty.isVisible = false
+            updateBrowseBack()
+            return
+        }
+        folderPath.text = folder?.let { describe(it) }
+        val request = ++listRequest
+        val sort = FileBrowser.Sort.entries[AppSettings.fileSort(this).coerceIn(0, FileBrowser.Sort.entries.size - 1)]
+        val internalLabel = getString(R.string.internal_storage)
+        val appContext = applicationContext
+        if (fileLoader.isShutdown) return
+        fileLoader.execute {
+            val entries = if (folder == null) FileBrowser.roots(appContext, internalLabel) else FileBrowser.list(folder, sort)
+            mainHandler.post {
+                if (request != listRequest || isDestroyed) return@post
+                fileAdapter.submit(entries)
+                filesEmpty.isVisible = entries.isEmpty()
+            }
+        }
+        updateBrowseBack()
+    }
+
+    /** The folder's path, starting from its storage volume's name. */
+    private fun describe(folder: File): String {
+        val root = currentRoot ?: return folder.path
+        val relative = folder.path.removePrefix(root.directory.path).trim('/')
+        return if (relative.isEmpty()) root.label else "${root.label} › ${relative.replace("/", " › ")}"
+    }
+
+    private fun onEntryClicked(entry: FileEntry) {
+        when (entry) {
+            is FileEntry.Root -> {
+                currentRoot = entry
+                currentFolder = entry.directory
+                loadFolder()
+            }
+            FileEntry.Drive -> {
+                Toast.makeText(this, R.string.google_drive_hint, Toast.LENGTH_LONG).show()
+                openDocument.launch(arrayOf("application/pdf"))
+            }
+            is FileEntry.Folder -> {
+                currentFolder = entry.file
+                loadFolder()
+            }
+            is FileEntry.Pdf -> openViewer(Uri.fromFile(entry.file), fromRecents = false)
+        }
+    }
+
+    private fun goUp() {
+        val folder = currentFolder ?: return
+        val root = currentRoot
+        currentFolder = if (root == null || folder == root.directory) null else folder.parentFile
+        if (currentFolder == null) currentRoot = null
+        loadFolder()
+    }
+
+    private fun updateBrowseBack() {
+        browseBack.isEnabled = filesPanel.isVisible && currentFolder != null
+    }
+
+    private fun showSortDialog() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.sort)
+            .setSingleChoiceItems(R.array.sort_options, AppSettings.fileSort(this)) { dialog, which ->
+                dialog.dismiss()
+                AppSettings.setFileSort(this, which)
+                loadFolder()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun showEntryMenu(anchor: View, entry: FileEntry) {
+        val file = when (entry) {
+            is FileEntry.Folder -> entry.file
+            is FileEntry.Pdf -> entry.file
+            else -> return
+        }
+        val popup = PopupMenu(this, anchor)
+        if (entry is FileEntry.Pdf) popup.menu.add(0, MENU_OPEN, 0, R.string.open)
+        popup.menu.add(0, MENU_RENAME, 1, R.string.rename)
+        if (entry is FileEntry.Pdf) popup.menu.add(0, MENU_DELETE, 2, R.string.delete)
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                MENU_OPEN -> openViewer(Uri.fromFile(file), fromRecents = false)
+                MENU_RENAME -> showRenameDialog(file)
+                MENU_DELETE -> confirmDelete(file)
+            }
+            true
+        }
+        popup.show()
+    }
+
+    private fun showRenameDialog(file: File) {
+        val view = layoutInflater.inflate(R.layout.dialog_text_input, null)
+        val input = view.findViewById<EditText>(R.id.text_input)
+        view.findViewById<TextInputLayout>(R.id.text_input_layout).hint = getString(R.string.rename_hint)
+        val name = if (file.isFile) file.name.removeSuffix(".pdf").removeSuffix(".PDF") else file.name
+        input.setText(name)
+        input.setSelection(name.length)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.rename)
+            .setView(view)
+            .setPositiveButton(R.string.rename) { _, _ ->
+                val renamed = FileBrowser.rename(file, input.text.toString())
+                if (renamed == null) {
+                    Toast.makeText(this, R.string.rename_failed, Toast.LENGTH_LONG).show()
+                } else {
+                    if (renamed.isFile) recentFiles.rename(Uri.fromFile(file), Uri.fromFile(renamed), renamed.name)
+                    loadFolder()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+        input.requestFocus()
+    }
+
+    private fun confirmDelete(file: File) {
+        MaterialAlertDialogBuilder(this)
+            .setMessage(getString(R.string.delete_confirm, file.name))
+            .setPositiveButton(R.string.delete) { _, _ ->
+                if (file.delete()) {
+                    recentFiles.remove(Uri.fromFile(file))
+                    loadFolder()
+                } else {
+                    Toast.makeText(this, R.string.delete_failed, Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    // endregion
+
+    private fun showRecentMenu(anchor: View, file: RecentFile) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(R.string.remove_from_recent)
         popup.setOnMenuItemClickListener {
             recentFiles.remove(file.uri)
-            refresh()
+            refreshRecents()
             true
         }
         popup.show()
@@ -145,9 +413,17 @@ class MainActivity : AppCompatActivity() {
             .setMessage(R.string.clear_recent_confirm)
             .setPositiveButton(R.string.clear) { _, _ ->
                 recentFiles.clear()
-                refresh()
+                refreshRecents()
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    private companion object {
+        const val STATE_TAB = "tab"
+        const val STATE_FOLDER = "folder"
+        const val MENU_OPEN = 1
+        const val MENU_RENAME = 2
+        const val MENU_DELETE = 3
     }
 }

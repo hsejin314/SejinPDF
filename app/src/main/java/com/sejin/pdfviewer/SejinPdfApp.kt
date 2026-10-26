@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.appcompat.app.AppCompatDelegate
 import com.google.android.material.color.DynamicColors
 import com.sejin.pdfviewer.pdf.PdfDocument
+import com.sejin.pdfviewer.viewer.DocumentSession
 
 class SejinPdfApp : Application() {
     override fun onCreate() {
@@ -11,5 +12,6 @@ class SejinPdfApp : Application() {
         AppCompatDelegate.setDefaultNightMode(AppSettings.themeMode(this))
         DynamicColors.applyToActivitiesIfAvailable(this)
         PdfDocument.deleteLeftoverCopies(this)
+        DocumentSession.deleteLeftoverSaves(this)
     }
 }

@@ -56,6 +56,14 @@ class RecentFilesStore(context: Context) {
         save(files.map { if (it.uri == uri) it.copy(lastPage = page, pageCount = pageCount) else it })
     }
 
+    /** Points the entry for [from] at [to] after the file was renamed or moved. */
+    fun rename(from: Uri, to: Uri, name: String) {
+        val files = load()
+        if (files.none { it.uri == from }) return
+        thumbnailFile(from).renameTo(thumbnailFile(to))
+        save(files.map { if (it.uri == from) it.copy(uri = to, name = name) else it })
+    }
+
     fun remove(uri: Uri) {
         save(load().filterNot { it.uri == uri })
         forget(uri)

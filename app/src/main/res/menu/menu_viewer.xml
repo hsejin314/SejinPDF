@@ -2,6 +2,11 @@
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
     <item
+        android:id="@+id/action_annotate"
+        android:icon="@drawable/ic_pen"
+        android:title="@string/annotate"
+        app:showAsAction="ifRoom" />
+    <item
         android:id="@+id/action_thumbnails"
         android:icon="@drawable/ic_grid_view"
         android:title="@string/thumbnails"
@@ -12,7 +17,36 @@
         android:title="@string/night_mode_turn_on"
         app:showAsAction="ifRoom" />
     <item
+        android:id="@+id/action_open_file"
+        android:title="@string/open_in_new_tab"
+        app:showAsAction="never" />
+    <item
         android:id="@+id/action_go_to_page"
         android:title="@string/go_to_page"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_rotate_pages"
+        android:title="@string/rotate_pages"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_orientation"
+        android:title="@string/orientation"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_full_screen"
+        android:title="@string/full_screen"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_save"
+        android:title="@string/save_now"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_save_as"
+        android:title="@string/save_as"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_pen_draws"
+        android:checkable="true"
+        android:title="@string/pen_always_draws"
         app:showAsAction="never" />
 </menu>

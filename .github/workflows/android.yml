@@ -35,6 +35,10 @@ jobs:
         run: |
           mkdir -p out
           cp app/build/outputs/apk/debug/app-debug.apk out/SejinPDF.apk
+          # PDFium must be packaged next to the JNI library, or the app crashes on start.
+          unzip -l out/SejinPDF.apk | grep -E 'lib/.*\.so' | tee native-libs.txt
+          grep -q 'lib/arm64-v8a/libpdfium.so' native-libs.txt
+          grep -q 'lib/arm64-v8a/libsejinpdf.so' native-libs.txt
 
       - uses: actions/upload-artifact@v4
         with:

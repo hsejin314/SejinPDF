@@ -1,3 +1,6 @@
+import java.net.URI
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,6 +8,14 @@ plugins {
 
 // CI builds number themselves so each APK installs as an update over the previous one.
 val buildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+
+// PDFium, prebuilt by https://github.com/bblanchon/pdfium-binaries, downloaded on the first build.
+val pdfiumVersion = "8111"
+val pdfiumBuilds = mapOf(
+    "arm64-v8a" to ("android-arm64" to "727cb2645ece75d28d0b72f2ec05b82858ca3bfb6712cd333ffc248807016e2c"),
+    "x86_64" to ("android-x64" to "e2c31cffe42ee3a34e2b9d6c6c254ddf5da1541ce2d82216171e9354c86f0a7c"),
+)
+val pdfiumDir = layout.buildDirectory.dir("pdfium/$pdfiumVersion").get().asFile
 
 android {
     namespace = "com.sejin.pdfviewer"
@@ -15,7 +26,23 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = buildNumber
-        versionName = "0.1.$buildNumber"
+        versionName = "0.2.$buildNumber"
+
+        ndk {
+            abiFilters += pdfiumBuilds.keys
+        }
+        externalNativeBuild {
+            cmake {
+                arguments += "-DPDFIUM_ROOT=${pdfiumDir.absolutePath}"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     signingConfigs {
@@ -51,4 +78,31 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("com.google.android.material:material:1.12.0")
+}
+
+val downloadPdfium by tasks.registering {
+    outputs.dir(pdfiumDir)
+    doLast {
+        for ((abi, build) in pdfiumBuilds) {
+            val (name, sha256) = build
+            val target = File(pdfiumDir, abi)
+            if (File(target, "lib/libpdfium.so").isFile) continue
+            val archive = File(pdfiumDir, "pdfium-$name.tgz")
+            archive.parentFile.mkdirs()
+            URI("https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/$pdfiumVersion/pdfium-$name.tgz")
+                .toURL().openStream().use { input -> archive.outputStream().use { input.copyTo(it) } }
+            val digest = MessageDigest.getInstance("SHA-256").digest(archive.readBytes())
+                .joinToString("") { "%02x".format(it) }
+            check(digest == sha256) { "PDFium $name checksum mismatch: $digest" }
+            copy {
+                from(tarTree(resources.gzip(archive)))
+                into(target)
+            }
+            archive.delete()
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) dependsOn(downloadPdfium)
 }

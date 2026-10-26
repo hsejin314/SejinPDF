@@ -1,17 +1,27 @@
 package com.sejin.pdfviewer
 
 import android.content.Context
+import android.content.pm.ActivityInfo
 import androidx.appcompat.app.AppCompatDelegate
 
 object AppSettings {
     private const val PREFS = "settings"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_NIGHT_PAGES = "night_pages"
+    private const val KEY_ORIENTATION = "orientation"
+    private const val KEY_FILE_SORT = "file_sort"
 
     val THEME_MODES = intArrayOf(
         AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM,
         AppCompatDelegate.MODE_NIGHT_NO,
         AppCompatDelegate.MODE_NIGHT_YES,
+    )
+
+    /** Screen orientations offered in the viewer: follow the sensor, portrait, landscape. */
+    val ORIENTATIONS = intArrayOf(
+        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+        ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT,
+        ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE,
     )
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -29,5 +39,19 @@ object AppSettings {
 
     fun setNightPages(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_NIGHT_PAGES, enabled).apply()
+    }
+
+    fun orientation(context: Context): Int =
+        prefs(context).getInt(KEY_ORIENTATION, ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+
+    fun setOrientation(context: Context, orientation: Int) {
+        prefs(context).edit().putInt(KEY_ORIENTATION, orientation).apply()
+    }
+
+    /** Index into the file manager's sort options. */
+    fun fileSort(context: Context): Int = prefs(context).getInt(KEY_FILE_SORT, 0)
+
+    fun setFileSort(context: Context, sort: Int) {
+        prefs(context).edit().putInt(KEY_FILE_SORT, sort).apply()
     }
 }

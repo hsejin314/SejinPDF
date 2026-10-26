@@ -81,8 +81,7 @@ class ThumbnailAdapter(
         document.execute {
             if (holder.boundPage != position) return@execute
             val bitmap = Bitmap.createBitmap(thumbnailWidth, height, Bitmap.Config.ARGB_8888)
-            bitmap.eraseColor(Color.WHITE)
-            document.renderPage(position, bitmap, null, null)
+            document.renderWhole(position, bitmap)
             mainHandler.post {
                 cache.put(position, bitmap)
                 if (holder.boundPage == position) holder.image.setImageBitmap(bitmap)
