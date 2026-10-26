@@ -26,7 +26,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
-import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -132,11 +132,12 @@ class MainActivity : AppCompatActivity() {
             onClick = { openViewer(it.uri, fromRecents = true) },
             onLongClick = { view, file -> showRecentMenu(view, file) },
         )
-        recentList.layoutManager = LinearLayoutManager(this)
+        // Wide screens (tablets, landscape) show the lists in several columns.
+        recentList.layoutManager = GridLayoutManager(this, listColumns())
         recentList.adapter = recentAdapter
 
         fileAdapter = FileBrowserAdapter(onClick = ::onEntryClicked, onMore = ::showEntryMenu)
-        filesList.layoutManager = LinearLayoutManager(this)
+        filesList.layoutManager = GridLayoutManager(this, listColumns())
         filesList.adapter = fileAdapter
         findViewById<View>(R.id.folder_up).setOnClickListener { goUp() }
         findViewById<View>(R.id.sort_button).setOnClickListener { showSortDialog() }
@@ -199,6 +200,8 @@ class MainActivity : AppCompatActivity() {
         recentAdapter.shutdown()
         fileLoader.shutdownNow()
     }
+
+    private fun listColumns(): Int = maxOf(1, resources.configuration.screenWidthDp / LIST_COLUMN_MIN_DP)
 
     private fun showTab(position: Int) {
         val files = position == 1
@@ -489,5 +492,6 @@ class MainActivity : AppCompatActivity() {
         const val MENU_OPEN = 1
         const val MENU_RENAME = 2
         const val MENU_DELETE = 3
+        const val LIST_COLUMN_MIN_DP = 360
     }
 }

@@ -25,6 +25,10 @@
         android:title="@string/go_to_page"
         app:showAsAction="never" />
     <item
+        android:id="@+id/action_page_layout"
+        android:title="@string/page_layout"
+        app:showAsAction="never" />
+    <item
         android:id="@+id/action_rotate_pages"
         android:title="@string/rotate_pages"
         app:showAsAction="never" />

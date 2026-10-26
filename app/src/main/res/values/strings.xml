@@ -68,6 +68,13 @@
     <string name="go_to_page_hint">1–%1$d</string>
     <string name="go">이동</string>
     <string name="rotate_pages">페이지 회전</string>
+    <string name="page_layout">보기 방식</string>
+    <string-array name="page_layout_options">
+        <item>자동 (태블릿 가로 화면은 두 쪽)</item>
+        <item>한 쪽씩</item>
+        <item>두 쪽씩</item>
+        <item>두 쪽씩 (첫 쪽은 표지로 따로)</item>
+    </string-array>
     <string name="orientation">화면 방향</string>
     <string-array name="orientation_options">
         <item>자동 (기기 회전 따르기)</item>

@@ -10,6 +10,7 @@ object AppSettings {
     private const val KEY_NIGHT_PAGES = "night_pages"
     private const val KEY_ORIENTATION = "orientation"
     private const val KEY_FILE_SORT = "file_sort"
+    private const val KEY_SPREAD_MODE = "spread_mode"
 
     val THEME_MODES = intArrayOf(
         AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM,
@@ -53,5 +54,12 @@ object AppSettings {
 
     fun setFileSort(context: Context, sort: Int) {
         prefs(context).edit().putInt(KEY_FILE_SORT, sort).apply()
+    }
+
+    /** Ordinal of the viewer's page arrangement (PdfDocumentView.SpreadMode); 0 is automatic. */
+    fun spreadMode(context: Context): Int = prefs(context).getInt(KEY_SPREAD_MODE, 0).coerceIn(0, 3)
+
+    fun setSpreadMode(context: Context, mode: Int) {
+        prefs(context).edit().putInt(KEY_SPREAD_MODE, mode).apply()
     }
 }

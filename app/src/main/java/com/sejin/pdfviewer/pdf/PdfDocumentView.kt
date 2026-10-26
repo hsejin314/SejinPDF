@@ -18,6 +18,8 @@ import android.os.Looper
 import android.util.AttributeSet
 import android.util.LruCache
 import android.view.GestureDetector
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -27,6 +29,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -34,7 +37,8 @@ import kotlin.math.sqrt
  * Shows every page of a [PdfDocument] in one vertical strip, with pinch zoom, double-tap zoom,
  * panning, fling and 90° view rotation.
  *
- * Pages are laid out to fit the view's width (zoom 1). Each page is rendered once at that size
+ * Pages are laid out to fit the view's width (zoom 1), one per row or two side by side (see
+ * [SpreadMode]). Each page is rendered once at that size
  * and cached. When zoomed in, a screen-sized "detail" bitmap of just the visible area is
  * rendered at full resolution once the gesture settles and drawn over the cached pages, so text
  * stays sharp without rendering whole pages at high zoom.
@@ -75,9 +79,27 @@ class PdfDocumentView @JvmOverloads constructor(
         fun onPageRendered(index: Int)
     }
 
+    /** How pages are arranged in rows. */
+    enum class SpreadMode {
+        /** Two pages side by side on a tablet held sideways, otherwise one. */
+        AUTO,
+        SINGLE,
+        DOUBLE,
+
+        /** Two pages side by side, with the first page (a cover) on its own. */
+        DOUBLE_COVER,
+    }
+
     var listener: Listener? = null
 
     var inputHandler: InputHandler? = null
+
+    var spreadMode = SpreadMode.AUTO
+        set(value) {
+            if (field == value) return
+            field = value
+            relayoutKeepingPage()
+        }
 
     /** Index of the page in the middle of the screen. */
     var currentPage = 0
@@ -100,6 +122,7 @@ class PdfDocumentView @JvmOverloads constructor(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pageGap = PAGE_GAP_DP * resources.displayMetrics.density
+    private val wheelStep = WHEEL_STEP_DP * resources.displayMetrics.density
 
     var document: PdfDocument? = null
         private set
@@ -115,11 +138,20 @@ class PdfDocumentView @JvmOverloads constructor(
     private var contentVersion = 0
     private val requiredVersions = HashMap<Int, Int>()
 
-    // Page layout at zoom 1, in pixels: every page spans x in [0, layoutWidth].
+    // Page layout at zoom 1, in pixels, within x in [0, layoutWidth]. Pages sharing a row have
+    // the same top, so tops never decrease with the page index.
     private var layoutWidth = 0
+    private var pageLefts = FloatArray(0)
     private var pageTops = FloatArray(0)
+    private var pageWidths = FloatArray(0)
     private var pageHeights = FloatArray(0)
     private var pageScales = FloatArray(0)
+
+    /** The first page in each page's row. */
+    private var rowStarts = IntArray(0)
+
+    /** The arrangement the current layout was made with (never AUTO). */
+    private var layoutSpread = SpreadMode.SINGLE
     private var contentHeight = 0f
 
     // Screen space covered by overlaid toolbars; the ends of the document can scroll clear of them.
@@ -257,9 +289,12 @@ class PdfDocumentView @JvmOverloads constructor(
         offsetX = 0f
         offsetY = 0f
         currentPage = -1
+        pageLefts = FloatArray(0)
         pageTops = FloatArray(0)
+        pageWidths = FloatArray(0)
         pageHeights = FloatArray(0)
         pageScales = FloatArray(0)
+        rowStarts = IntArray(0)
         contentHeight = 0f
         requiredVersions.clear()
         resetRenders()
@@ -276,12 +311,27 @@ class PdfDocumentView @JvmOverloads constructor(
         val normalized = ((degrees % 360) + 360) % 360
         if (normalized == pageRotation) return
         pageRotation = normalized
+        relayoutKeepingPage()
+    }
+
+    /** Lays the pages out again (zoom reset) and returns to the page that was on screen. */
+    private fun relayoutKeepingPage() {
         val document = document ?: return
         if (pageTops.isEmpty()) return
         val page = currentPage.coerceIn(0, document.pageCount - 1)
         zoom = 1f
         computeLayout()
         goToPage(page)
+    }
+
+    /** Scrolls smoothly by [fraction] of the visible height; positive goes down. */
+    fun scrollByScreen(fraction: Float) {
+        if (pageTops.isEmpty()) return
+        zoomAnimator?.cancel()
+        scroller.forceFinished(true)
+        val distance = fraction * (height - insetTop - insetBottom)
+        scroller.startScroll(offsetX.roundToInt(), offsetY.roundToInt(), 0, distance.roundToInt(), KEY_SCROLL_MS)
+        postInvalidateOnAnimation()
     }
 
     /** Reserves [top] and [bottom] pixels of the view for overlaid toolbars. */
@@ -305,6 +355,9 @@ class PdfDocumentView @JvmOverloads constructor(
         zoomAnimator?.cancel()
         scroller.forceFinished(true)
         offsetY = (pageTops[page] - pageGap / 2f) * zoom - insetTop
+        // When zoomed in on a row of two pages, bring the requested one into view.
+        val left = pageLefts[page] * zoom - offsetX
+        if (left < 0f || left + pageWidths[page] * zoom > width) offsetX = pageLefts[page] * zoom
         clampOffsets()
         onViewportChanged()
     }
@@ -336,9 +389,15 @@ class PdfDocumentView @JvmOverloads constructor(
         if (pageTops.isEmpty()) return -1
         val layoutX = (x + offsetX) / zoom
         val layoutY = (y + offsetY) / zoom
-        if (layoutX < 0f || layoutX > layoutWidth) return -1
-        val page = pageIndexAt(layoutY)
-        return if (layoutY >= pageTops[page] && layoutY <= pageTops[page] + pageHeights[page]) page else -1
+        val last = pageIndexAt(layoutY)
+        for (page in rowStarts[last]..last) {
+            if (layoutX >= pageLefts[page] && layoutX <= pageLefts[page] + pageWidths[page] &&
+                layoutY >= pageTops[page] && layoutY <= pageTops[page] + pageHeights[page]
+            ) {
+                return page
+            }
+        }
+        return -1
     }
 
     /** Maps display-space points of page [index] to the screen. */
@@ -363,7 +422,7 @@ class PdfDocumentView @JvmOverloads constructor(
         if (pageTops.isEmpty()) {
             computeLayout()
             showPendingPage()
-        } else if (w != layoutWidth) {
+        } else if (w != layoutWidth || effectiveSpread() != layoutSpread) {
             // Keep the point at the top of the screen in place across rotation.
             val anchorY = (offsetY + insetTop) / zoom
             val anchorPage = pageIndexAt(anchorY)
@@ -455,6 +514,29 @@ class PdfDocumentView @JvmOverloads constructor(
         return true
     }
 
+    /** Mouse wheel and touchpad scrolling; with Ctrl held, zooming. */
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.isFromSource(InputDevice.SOURCE_CLASS_POINTER) &&
+            event.actionMasked == MotionEvent.ACTION_SCROLL && pageTops.isNotEmpty()
+        ) {
+            val vertical = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            val horizontal = event.getAxisValue(MotionEvent.AXIS_HSCROLL)
+            zoomAnimator?.cancel()
+            scroller.forceFinished(true)
+            if (event.metaState and KeyEvent.META_CTRL_ON != 0) {
+                val newZoom = (zoom * WHEEL_ZOOM_STEP.pow(vertical)).coerceIn(MIN_ZOOM, MAX_ZOOM)
+                zoomAround(newZoom, event.x, event.y, event.x, event.y)
+            } else {
+                offsetY -= vertical * wheelStep
+                offsetX += horizontal * wheelStep
+                clampOffsets()
+                onViewportChanged()
+            }
+            return true
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
     override fun onHoverEvent(event: MotionEvent): Boolean {
         inputHandler?.onHover(event)
         return super.onHoverEvent(event)
@@ -495,8 +577,7 @@ class PdfDocumentView @JvmOverloads constructor(
         val document = document ?: return
         if (pageTops.isEmpty()) return
 
-        var first = pageIndexAt(offsetY / zoom)
-        if (first < pageTops.size - 1 && (pageTops[first] + pageHeights[first]) * zoom < offsetY) first++
+        val first = rowStarts[pageIndexAt(offsetY / zoom)]
         val last = pageIndexAt((offsetY + height) / zoom)
         for (i in first..last) {
             pageRectOnScreen(i, pageRect)
@@ -539,20 +620,53 @@ class PdfDocumentView @JvmOverloads constructor(
         return if (pageRotation % 180 == 0) document.pageHeight(index) else document.pageWidth(index)
     }
 
+    private fun effectiveSpread(): SpreadMode {
+        if (spreadMode != SpreadMode.AUTO) return spreadMode
+        val tablet = resources.configuration.smallestScreenWidthDp >= TABLET_MIN_WIDTH_DP
+        return if (tablet && width > height) SpreadMode.DOUBLE else SpreadMode.SINGLE
+    }
+
     private fun computeLayout() {
         val document = document ?: return
         layoutWidth = width
         val count = document.pageCount
+        pageLefts = FloatArray(count)
         pageTops = FloatArray(count)
+        pageWidths = FloatArray(count)
         pageHeights = FloatArray(count)
         pageScales = FloatArray(count)
+        rowStarts = IntArray(count)
+        val spread = effectiveSpread()
+        layoutSpread = spread
+        // Two pages share a row with a gap on each side and between them.
+        val slotWidth = if (spread == SpreadMode.SINGLE) layoutWidth.toFloat() else (layoutWidth - 3 * pageGap) / 2f
         var y = pageGap
-        for (i in 0 until count) {
-            val scale = layoutWidth / rotatedWidth(i)
-            pageScales[i] = scale
-            pageTops[i] = y
-            pageHeights[i] = rotatedHeight(i) * scale
-            y += pageHeights[i] + pageGap
+        var start = 0
+        while (start < count) {
+            val perRow = when {
+                spread == SpreadMode.SINGLE -> 1
+                spread == SpreadMode.DOUBLE_COVER && start == 0 -> 1
+                else -> 2
+            }
+            val inRow = min(perRow, count - start)
+            var rowHeight = 0f
+            for (k in 0 until inRow) {
+                val i = start + k
+                val scale = slotWidth / rotatedWidth(i)
+                pageScales[i] = scale
+                pageWidths[i] = slotWidth
+                pageHeights[i] = rotatedHeight(i) * scale
+                pageTops[i] = y
+                rowStarts[i] = start
+                pageLefts[i] = when {
+                    spread == SpreadMode.SINGLE -> 0f
+                    inRow == 1 -> (layoutWidth - slotWidth) / 2f
+                    else -> pageGap + k * (slotWidth + pageGap)
+                }
+                rowHeight = max(rowHeight, pageHeights[i])
+            }
+            y += rowHeight + pageGap
+            start += inRow
         }
         contentHeight = y
         resetRenders()
@@ -563,7 +677,7 @@ class PdfDocumentView @JvmOverloads constructor(
         val document = document ?: return Affine.IDENTITY
         val scale = pageScales[index]
         return Affine.rotation(pageRotation, document.pageWidth(index), document.pageHeight(index))
-            .then(Affine(scale, 0f, 0f, scale, 0f, pageTops[index]))
+            .then(Affine(scale, 0f, 0f, scale, pageLefts[index], pageTops[index]))
     }
 
     private fun layoutToScreen() = Affine(zoom, 0f, 0f, zoom, -offsetX, -offsetY)
@@ -603,7 +717,12 @@ class PdfDocumentView @JvmOverloads constructor(
         val page = if (maxY > -insetTop && offsetY >= maxY - 1f) {
             document.pageCount - 1
         } else {
-            pageIndexAt((offsetY + height / 2f) / zoom)
+            // In a row of two, the page under the middle of the screen, or the left one.
+            val last = pageIndexAt((offsetY + height / 2f) / zoom)
+            val centerX = (offsetX + width / 2f) / zoom
+            var middle = rowStarts[last]
+            for (i in rowStarts[last]..last) if (centerX >= pageLefts[i]) middle = i
+            middle
         }
         if (page != currentPage) {
             currentPage = page
@@ -624,7 +743,8 @@ class PdfDocumentView @JvmOverloads constructor(
 
     private fun pageRectOnScreen(index: Int, out: RectF) {
         val top = pageTops[index] * zoom - offsetY
-        out.set(-offsetX, top, layoutWidth * zoom - offsetX, top + pageHeights[index] * zoom)
+        val left = pageLefts[index] * zoom - offsetX
+        out.set(left, top, left + pageWidths[index] * zoom, top + pageHeights[index] * zoom)
     }
 
     private fun zoomAround(newZoom: Float, fromX: Float, fromY: Float, toX: Float, toY: Float) {
@@ -701,7 +821,7 @@ class PdfDocumentView @JvmOverloads constructor(
         if (index in failedRenders || (cached != null && cached.version >= required) || !pendingRenders.add(index)) return
 
         // Cap the bitmap size so very long pages don't exhaust memory or exceed texture limits.
-        val pageWidth = layoutWidth.toFloat()
+        val pageWidth = pageWidths[index]
         val pageHeight = pageHeights[index]
         var scale = 1f
         if (pageWidth * pageHeight > MAX_PAGE_PIXELS) scale = sqrt(MAX_PAGE_PIXELS / (pageWidth * pageHeight))
@@ -779,7 +899,7 @@ class PdfDocumentView @JvmOverloads constructor(
         val detailOffsetY = offsetY
         val requests = ArrayList<RenderRequest>()
         val pages = HashSet<Int>()
-        for (i in pageIndexAt(offsetY / zoom)..pageIndexAt((offsetY + height) / zoom)) {
+        for (i in rowStarts[pageIndexAt(offsetY / zoom)]..pageIndexAt((offsetY + height) / zoom)) {
             pageRectOnScreen(i, pageRect)
             if (pageRect.bottom <= 0f || pageRect.top >= viewHeight) continue
             pages.add(i)
@@ -814,6 +934,10 @@ class PdfDocumentView @JvmOverloads constructor(
         private const val ZOOM_ANIMATION_MS = 220L
         private const val DETAIL_DELAY_MS = 120L
         private const val PREFETCH_PAGES = 1
+        private const val TABLET_MIN_WIDTH_DP = 600
+        private const val WHEEL_STEP_DP = 64f
+        private const val WHEEL_ZOOM_STEP = 1.15f
+        private const val KEY_SCROLL_MS = 250
         private const val MAX_PAGE_PIXELS = 8_000_000f
         private const val MAX_BITMAP_SIDE = 8192f
         private val PAGE_CACHE_BYTES = (Runtime.getRuntime().maxMemory() / 4).coerceAtMost(256L * 1024 * 1024).toInt()

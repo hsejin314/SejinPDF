@@ -18,12 +18,14 @@ import android.text.Spanned
 import android.text.style.RelativeSizeSpan
 import android.util.Log
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -172,6 +174,7 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
         pdfView.listener = this
         pdfView.inputHandler = controller
         pdfView.nightMode = AppSettings.nightPages(this)
+        pdfView.spreadMode = PdfDocumentView.SpreadMode.entries[AppSettings.spreadMode(this)]
         onBackPressedDispatcher.addCallback(this, backHandler)
 
         setUpToolbar()
@@ -226,7 +229,24 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        (thumbnailGrid.layoutManager as? GridLayoutManager)?.spanCount = thumbnailSpanCount()
+        layoutThumbnailPanel()
+    }
+
+    /** Page keys, arrows, space and Home/End for tablets with a keyboard. */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val document = activeSession?.document ?: return super.onKeyDown(keyCode, event)
+        if (pdfView.document !== document) return super.onKeyDown(keyCode, event)
+        when (keyCode) {
+            KeyEvent.KEYCODE_PAGE_DOWN -> pdfView.scrollByScreen(PAGE_KEY_FRACTION)
+            KeyEvent.KEYCODE_PAGE_UP -> pdfView.scrollByScreen(-PAGE_KEY_FRACTION)
+            KeyEvent.KEYCODE_SPACE -> pdfView.scrollByScreen(if (event.isShiftPressed) -PAGE_KEY_FRACTION else PAGE_KEY_FRACTION)
+            KeyEvent.KEYCODE_DPAD_DOWN -> pdfView.scrollByScreen(ARROW_KEY_FRACTION)
+            KeyEvent.KEYCODE_DPAD_UP -> pdfView.scrollByScreen(-ARROW_KEY_FRACTION)
+            KeyEvent.KEYCODE_MOVE_HOME -> pdfView.goToPage(0)
+            KeyEvent.KEYCODE_MOVE_END -> pdfView.goToPage(document.pageCount - 1)
+            else -> return super.onKeyDown(keyCode, event)
+        }
+        return true
     }
 
     // region Tabs
@@ -629,6 +649,7 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
                 R.id.action_go_to_page -> showGoToPageDialog()
                 R.id.action_rotate_pages -> rotatePages()
                 R.id.action_orientation -> showOrientationDialog()
+                R.id.action_page_layout -> showPageLayoutDialog()
                 R.id.action_full_screen -> setUiVisible(false)
                 R.id.action_save -> activeSession?.let { session ->
                     if (session.writable) save(session) else startSaveAs(session)
@@ -664,6 +685,18 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
         if (session.status != DocumentSession.Status.LOADED) return
         session.rotation = (pdfView.pageRotation + 90) % 360
         pdfView.rotatePages(session.rotation)
+    }
+
+    private fun showPageLayoutDialog() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.page_layout)
+            .setSingleChoiceItems(R.array.page_layout_options, pdfView.spreadMode.ordinal) { dialog, which ->
+                dialog.dismiss()
+                AppSettings.setSpreadMode(this, which)
+                pdfView.spreadMode = PdfDocumentView.SpreadMode.entries[which]
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun showOrientationDialog() {
@@ -780,6 +813,7 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
                 thumbnailGrid.adapter = it
             }
             adapter.currentPage = pdfView.currentPage
+            layoutThumbnailPanel()
             thumbnailPanel.isVisible = true
             (thumbnailGrid.layoutManager as GridLayoutManager).scrollToPositionWithOffset(pdfView.currentPage, 0)
         } else {
@@ -787,17 +821,38 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
         }
     }
 
+    /** Large screens show page thumbnails in a side panel next to the document. */
+    private fun usesSidePanel(): Boolean = resources.configuration.screenWidthDp >= SIDE_PANEL_MIN_WIDTH_DP
+
+    private fun layoutThumbnailPanel() {
+        val side = usesSidePanel()
+        val density = resources.displayMetrics.density
+        val params = thumbnailPanel.layoutParams as FrameLayout.LayoutParams
+        params.width = if (side) (SIDE_PANEL_WIDTH_DP * density).roundToInt() else ViewGroup.LayoutParams.MATCH_PARENT
+        params.gravity = Gravity.START
+        thumbnailPanel.layoutParams = params
+        thumbnailPanel.elevation = if (side) SIDE_PANEL_ELEVATION_DP * density else 0f
+        (thumbnailGrid.layoutManager as? GridLayoutManager)?.spanCount = thumbnailSpanCount()
+    }
+
     private fun createThumbnailAdapter(document: PdfDocument): ThumbnailAdapter {
-        val width = (resources.displayMetrics.widthPixels / thumbnailSpanCount()).coerceAtMost(MAX_THUMBNAIL_WIDTH)
+        val panelWidth = if (usesSidePanel()) {
+            SIDE_PANEL_WIDTH_DP * resources.displayMetrics.density
+        } else {
+            resources.displayMetrics.widthPixels.toFloat()
+        }
+        val width = (panelWidth / thumbnailSpanCount()).roundToInt().coerceAtMost(MAX_THUMBNAIL_WIDTH)
         val adapter = ThumbnailAdapter(document, width) { page ->
             pdfView.goToPage(page)
-            showThumbnails(false)
+            // The side panel stays open, like a table of contents beside the page.
+            if (usesSidePanel()) thumbnailAdapter?.currentPage = page else showThumbnails(false)
         }
         adapter.nightMode = pdfView.nightMode
         return adapter
     }
 
-    private fun thumbnailSpanCount(): Int = max(3, resources.configuration.screenWidthDp / THUMBNAIL_COLUMN_DP)
+    private fun thumbnailSpanCount(): Int =
+        if (usesSidePanel()) SIDE_PANEL_COLUMNS else max(3, resources.configuration.screenWidthDp / THUMBNAIL_COLUMN_DP)
 
     private fun showGoToPageDialog() {
         val document = activeSession?.document ?: return
@@ -1031,6 +1086,12 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
         private const val RECENT_THUMBNAIL_WIDTH = 200
         private const val MAX_THUMBNAIL_WIDTH = 480
         private const val THUMBNAIL_COLUMN_DP = 140
+        private const val SIDE_PANEL_MIN_WIDTH_DP = 840
+        private const val SIDE_PANEL_WIDTH_DP = 320
+        private const val SIDE_PANEL_ELEVATION_DP = 6f
+        private const val SIDE_PANEL_COLUMNS = 2
+        private const val PAGE_KEY_FRACTION = 0.9f
+        private const val ARROW_KEY_FRACTION = 0.1f
         private const val MAX_IMAGE_SIDE = 2048
 
         private val toolNames = mapOf(
