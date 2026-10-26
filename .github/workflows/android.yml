@@ -2,6 +2,10 @@ name: Build APK
 
 on:
   push:
+    paths-ignore:
+      - '**.md'
+      - 'research_notes/**'
+      - 'reports/**'
   workflow_dispatch:
 
 permissions:
