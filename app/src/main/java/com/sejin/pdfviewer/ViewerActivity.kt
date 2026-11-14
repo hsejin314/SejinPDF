@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.print.PrintManager
 import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -35,6 +36,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -55,6 +57,7 @@ import com.sejin.pdfviewer.pdf.PdfDocument
 import com.sejin.pdfviewer.pdf.PdfDocumentView
 import com.sejin.pdfviewer.pdf.PdfOpenException
 import com.sejin.pdfviewer.viewer.DocumentSession
+import com.sejin.pdfviewer.viewer.FlattenedExport
 import com.sejin.pdfviewer.viewer.TabsStore
 import java.io.FileOutputStream
 import kotlin.concurrent.thread
@@ -138,6 +141,25 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
 
     private var saveAsSession: DocumentSession? = null
     private var afterSaveAs: (() -> Unit)? = null
+    private var saveFlattenedSession: DocumentSession? = null
+    private val saveFlattened = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        val session = saveFlattenedSession
+        saveFlattenedSession = null
+        val document = session?.document
+        if (uri == null || session == null || document == null) return@registerForActivityResult
+        Toast.makeText(this, R.string.flattening, Toast.LENGTH_SHORT).show()
+        FlattenedExport.create(applicationContext, document, flattenedName(session)) { file ->
+            if (file == null) {
+                Toast.makeText(this, R.string.flattened_failed, Toast.LENGTH_LONG).show()
+                return@create
+            }
+            FlattenedExport.copyTo(applicationContext, file, uri) { ok ->
+                file.parentFile?.deleteRecursively()
+                Toast.makeText(this, if (ok) R.string.flattened_saved else R.string.flattened_failed, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private val saveAs = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         val session = saveAsSession
         val then = afterSaveAs
@@ -565,6 +587,39 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
             .show()
     }
 
+    /** The name of a copy with the handwriting merged into the pages. */
+    private fun flattenedName(session: DocumentSession): String =
+        getString(R.string.flattened_name, session.name.removeSuffix(".pdf").removeSuffix(".PDF"))
+
+    /** Prints with the annotations merged into the pages, so they reach paper with every printer. */
+    private fun printDocument() {
+        val session = activeSession ?: return
+        val document = session.document ?: return
+        val printManager = getSystemService(PrintManager::class.java) ?: return
+        val adapter = FlattenedExport.PrintAdapter(applicationContext, document, flattenedName(session))
+        printManager.print(session.name, adapter, null)
+    }
+
+    /** Shares a copy with the handwriting merged in, which every viewer shows. */
+    private fun shareFlattened() {
+        val session = activeSession ?: return
+        val document = session.document ?: return
+        Toast.makeText(this, R.string.flattening, Toast.LENGTH_SHORT).show()
+        FlattenedExport.create(applicationContext, document, flattenedName(session)) { file ->
+            if (isDestroyed) return@create
+            if (file == null) {
+                Toast.makeText(this, R.string.flattened_failed, Toast.LENGTH_LONG).show()
+                return@create
+            }
+            val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+            val send = Intent(Intent.ACTION_SEND)
+                .setType("application/pdf")
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(send, getString(R.string.share_flattened)))
+        }
+    }
+
     private fun startSaveAs(session: DocumentSession, then: (() -> Unit)? = null) {
         saveAsSession = session
         afterSaveAs = then
@@ -655,6 +710,14 @@ class ViewerActivity : AppCompatActivity(), PdfDocumentView.Listener, Annotation
                     if (session.writable) save(session) else startSaveAs(session)
                 }
                 R.id.action_save_as -> activeSession?.let { startSaveAs(it) }
+                R.id.action_print -> printDocument()
+                R.id.action_save_flattened -> activeSession?.let { session ->
+                    if (session.document != null) {
+                        saveFlattenedSession = session
+                        saveFlattened.launch(flattenedName(session))
+                    }
+                }
+                R.id.action_share_flattened -> shareFlattened()
                 R.id.action_pen_draws -> {
                     annotationSettings.penAlwaysDraws = !annotationSettings.penAlwaysDraws
                     item.isChecked = annotationSettings.penAlwaysDraws

@@ -49,6 +49,18 @@
         android:title="@string/save_as"
         app:showAsAction="never" />
     <item
+        android:id="@+id/action_print"
+        android:title="@string/print"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_save_flattened"
+        android:title="@string/save_flattened"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_share_flattened"
+        android:title="@string/share_flattened"
+        app:showAsAction="never" />
+    <item
         android:id="@+id/action_pen_draws"
         android:checkable="true"
         android:title="@string/pen_always_draws"

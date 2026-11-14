@@ -222,6 +222,20 @@ class PdfDocument private constructor(
         false
     }
 
+    /**
+     * Writes a copy of the document with its visible annotations merged into the page content,
+     * for printers and viewers that don't draw annotations. Render thread.
+     */
+    fun writeFlattenedCopy(file: File): Boolean = try {
+        ParcelFileDescriptor.open(
+            file,
+            ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE,
+        ).use { PdfiumNative.writeFlattenedCopy(handle, it.fd) }
+    } catch (e: IOException) {
+        Log.w(TAG, "Writing a flattened copy failed", e)
+        false
+    }
+
     fun close() {
         if (isClosed) return
         isClosed = true

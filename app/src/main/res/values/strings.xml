@@ -86,6 +86,13 @@
     <string name="save_as">다른 이름으로 저장</string>
     <string name="save_as_name">%1$s (주석).pdf</string>
     <string name="pen_always_draws">S Pen으로 바로 필기</string>
+    <string name="print">인쇄</string>
+    <string name="save_flattened">필기 포함 사본 저장</string>
+    <string name="share_flattened">필기 포함 PDF 공유</string>
+    <string name="flattened_name">%1$s (필기 포함).pdf</string>
+    <string name="flattening">필기를 페이지에 합친 PDF를 만드는 중…</string>
+    <string name="flattened_saved">필기를 페이지에 합친 사본을 저장했어요. 어느 뷰어에서나 필기가 보여요.</string>
+    <string name="flattened_failed">필기를 합친 PDF를 만들지 못했어요.</string>
     <string name="page_indicator">%1$d / %2$d</string>
     <string name="untitled">제목 없음</string>
     <string name="saving">저장 중…</string>

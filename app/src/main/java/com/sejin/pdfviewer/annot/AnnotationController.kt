@@ -187,14 +187,28 @@ class AnnotationController(
 
         when (action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                gesture = startGesture(event, index)
+                gesture = startGesture(event.getX(index), event.getY(index), erases(event, index))
             }
             MotionEvent.ACTION_MOVE -> {
-                val gesture = gesture ?: return
-                for (h in 0 until event.historySize) {
-                    gesture.moveTo(event.getHistoricalX(index, h), event.getHistoricalY(index, h))
+                val x = event.getX(index)
+                val y = event.getY(index)
+                val erasing = erases(event, index)
+                val current = gesture
+                if (current != null && current.followsPenButton && current.isEraser != erasing) {
+                    // The S Pen button was pressed or let go mid-stroke: finish what was drawn so
+                    // far and carry on with the eraser, or back with the pen, from here.
+                    current.moveTo(x, y)
+                    current.finish(allowTap = false)
+                    gesture = startGesture(x, y, erasing)
+                } else if (current == null) {
+                    // The stroke started beside the page; begin once it reaches one.
+                    gesture = startGesture(x, y, erasing)
+                } else {
+                    for (h in 0 until event.historySize) {
+                        current.moveTo(event.getHistoricalX(index, h), event.getHistoricalY(index, h))
+                    }
+                    current.moveTo(x, y)
                 }
-                gesture.moveTo(event.getX(index), event.getY(index))
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val gesture = gesture ?: return
@@ -205,6 +219,14 @@ class AnnotationController(
             MotionEvent.ACTION_CANCEL -> gesture = null
         }
         view.invalidate()
+    }
+
+    /** Whether this touch erases: the eraser tool, a pen's eraser end, or the S Pen button held. */
+    private fun erases(event: MotionEvent, index: Int): Boolean {
+        val toolType = event.getToolType(index)
+        val pen = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
+        return tool == AnnotationTool.ERASER || toolType == MotionEvent.TOOL_TYPE_ERASER ||
+            (pen && view.isStylusButtonHeld(event))
     }
 
     override fun onTap(x: Float, y: Float): Boolean {
@@ -257,17 +279,13 @@ class AnnotationController(
     /** Screen pixels per display point on [page]. */
     private fun screenScale(page: Int): Float = view.displayToScreen(page).scale()
 
-    private fun startGesture(event: MotionEvent, index: Int): Gesture? {
-        val x = event.getX(index)
-        val y = event.getY(index)
+    private fun startGesture(x: Float, y: Float, erasing: Boolean): Gesture? {
         val page = view.pageAt(x, y)
         if (page < 0) return null
-        val erasing = event.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER ||
-            event.buttonState and (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_SECONDARY) != 0
         val image = pendingImage
         val gesture = when {
             image != null -> ImageGesture(page, image)
-            erasing || tool == AnnotationTool.ERASER -> EraserGesture(page)
+            erasing -> EraserGesture(page)
             tool == AnnotationTool.PEN || tool == AnnotationTool.HIGHLIGHTER -> InkGesture(page, tool)
             tool == AnnotationTool.HIGHLIGHT || tool == AnnotationTool.UNDERLINE || tool == AnnotationTool.STRIKEOUT ->
                 MarkupGesture(page, tool)
@@ -306,13 +324,18 @@ class AnnotationController(
             onMove(lastX, lastY)
         }
 
-        fun finish() {
-            // A tap on a note opens it, whatever tool is active.
-            if (isTap && handlesNoteTaps && openNoteAt(page, startX, startY)) return
+        /** Ends the gesture; with [allowTap], a tap on a note opens it whatever tool is active. */
+        fun finish(allowTap: Boolean = true) {
+            if (allowTap && isTap && handlesNoteTaps && openNoteAt(page, startX, startY)) return
             onFinish()
         }
 
         protected open val handlesNoteTaps: Boolean get() = true
+
+        /** Whether holding or releasing the S Pen button mid-stroke switches to or from the eraser. */
+        open val followsPenButton: Boolean get() = true
+
+        open val isEraser: Boolean get() = false
 
         protected open fun onStart(x: Float, y: Float) {}
 
@@ -490,6 +513,8 @@ class AnnotationController(
 
         override val handlesNoteTaps: Boolean get() = false
 
+        override val isEraser: Boolean get() = true
+
         override fun onStart(x: Float, y: Float) {
             path.add(x, y)
             if (page !in annotations) loadAnnotations(page) { if (gesture === this) eraseAlongPath() }
@@ -533,6 +558,8 @@ class AnnotationController(
     }
 
     private inner class NoteGesture(page: Int) : Gesture(page) {
+        override val followsPenButton: Boolean get() = false
+
         override fun onFinish() {
             if (isTap) listener.onNoteRequested(page, startX, startY)
         }
@@ -542,6 +569,8 @@ class AnnotationController(
 
     private inner class ImageGesture(page: Int, private val image: Bitmap) : Gesture(page) {
         override val handlesNoteTaps: Boolean get() = false
+
+        override val followsPenButton: Boolean get() = false
 
         override fun onFinish() {
             if (isTap) placeImage(page, startX, startY, image)

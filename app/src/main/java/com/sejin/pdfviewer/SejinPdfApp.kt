@@ -5,6 +5,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import com.google.android.material.color.DynamicColors
 import com.sejin.pdfviewer.pdf.PdfDocument
 import com.sejin.pdfviewer.viewer.DocumentSession
+import com.sejin.pdfviewer.viewer.FlattenedExport
 
 class SejinPdfApp : Application() {
     override fun onCreate() {
@@ -13,5 +14,6 @@ class SejinPdfApp : Application() {
         DynamicColors.applyToActivitiesIfAvailable(this)
         PdfDocument.deleteLeftoverCopies(this)
         DocumentSession.deleteLeftoverSaves(this)
+        FlattenedExport.deleteOldCopies(this)
     }
 }

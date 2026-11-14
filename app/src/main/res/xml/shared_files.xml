@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- FlattenedExport writes shareable copies here. -->
+    <cache-path
+        name="shared"
+        path="shared/" />
+</paths>

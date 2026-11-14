@@ -123,4 +123,7 @@ internal object PdfiumNative {
     @JvmStatic external fun removeAnnotation(page: Long, index: Int): Boolean
 
     @JvmStatic external fun saveDocument(doc: Long, fd: Int, incremental: Boolean): Boolean
+
+    /** Writes a copy with visible annotations merged into the pages, for printing and sharing. */
+    @JvmStatic external fun writeFlattenedCopy(doc: Long, fd: Int): Boolean
 }

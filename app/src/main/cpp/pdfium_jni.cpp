@@ -17,6 +17,8 @@
 
 #include "fpdf_annot.h"
 #include "fpdf_edit.h"
+#include "fpdf_flatten.h"
+#include "fpdf_ppo.h"
 #include "fpdf_save.h"
 #include "fpdf_text.h"
 #include "fpdfview.h"
@@ -488,6 +490,50 @@ JNIEXPORT jboolean JNICALL JNI_FN(saveDocument)(JNIEnv*, jclass, jlong doc, jint
   writer.ok = true;
   FPDF_BOOL ok = FPDF_SaveAsCopy(Doc(doc), &writer.base, incremental ? FPDF_INCREMENTAL : FPDF_NO_INCREMENTAL);
   return ok && writer.ok ? JNI_TRUE : JNI_FALSE;
+}
+
+// Writes a copy of the document whose visible, printable annotations are merged into the page
+// content, for printers and viewers that ignore annotations. The open document is unchanged
+// apart from gaining appearance streams for annotations that had none.
+JNIEXPORT jboolean JNICALL JNI_FN(writeFlattenedCopy)(JNIEnv*, jclass, jlong doc, jint fd) {
+  FPDF_DOCUMENT source = Doc(doc);
+  int count = FPDF_GetPageCount(source);
+  // Flattening uses appearance streams, which PDFium creates when it first draws an annotation.
+  for (int i = 0; i < count; ++i) {
+    FPDF_PAGE page = FPDF_LoadPage(source, i);
+    if (!page) continue;
+    if (FPDFPage_GetAnnotCount(page) > 0) {
+      FPDF_BITMAP bitmap = FPDFBitmap_Create(1, 1, 0);
+      if (bitmap) {
+        FPDF_RenderPageBitmap(bitmap, page, 0, 0, 1, 1, 0, FPDF_ANNOT);
+        FPDFBitmap_Destroy(bitmap);
+      }
+    }
+    FPDF_ClosePage(page);
+  }
+
+  FPDF_DOCUMENT copy = FPDF_CreateNewDocument();
+  if (!copy) return JNI_FALSE;
+  bool ok = FPDF_ImportPagesByIndex(copy, source, nullptr, 0, 0);
+  for (int i = 0; ok && i < FPDF_GetPageCount(copy); ++i) {
+    FPDF_PAGE page = FPDF_LoadPage(copy, i);
+    if (!page) {
+      ok = false;
+      break;
+    }
+    if (FPDFPage_Flatten(page, FLAT_PRINT) == FLATTEN_FAIL) ok = false;
+    FPDF_ClosePage(page);
+  }
+  if (ok) {
+    FdWriter writer{};
+    writer.base.version = 1;
+    writer.base.WriteBlock = WriteBlock;
+    writer.fd = fd;
+    writer.ok = true;
+    ok = FPDF_SaveAsCopy(copy, &writer.base, FPDF_NO_INCREMENTAL) && writer.ok;
+  }
+  FPDF_CloseDocument(copy);
+  return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 }  // extern "C"

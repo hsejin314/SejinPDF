@@ -211,6 +211,9 @@ class PdfDocumentView @JvmOverloads constructor(
     private var drawingPointerId = NO_POINTER
     private var ignoringGesture = false
 
+    /** Set while handling a touch event that arrived with a Samsung S Pen button action code. */
+    private var samsungButtonEvent = false
+
     private val scaleDetector = ScaleGestureDetector(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -440,6 +443,33 @@ class PdfDocumentView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // While its side button is held, the S Pen on many Galaxy devices reports Samsung's own
+        // action codes instead of the standard ones. Treat them as ordinary touches that carry
+        // the button, so they draw (as the eraser) instead of being ignored.
+        val samsungAction = when (event.actionMasked) {
+            SPEN_ACTION_DOWN -> MotionEvent.ACTION_DOWN
+            SPEN_ACTION_UP -> MotionEvent.ACTION_UP
+            SPEN_ACTION_MOVE -> MotionEvent.ACTION_MOVE
+            SPEN_ACTION_CANCEL -> MotionEvent.ACTION_CANCEL
+            else -> return handleTouch(event)
+        }
+        val normalized = MotionEvent.obtain(event)
+        normalized.action = samsungAction
+        samsungButtonEvent = true
+        try {
+            return handleTouch(normalized)
+        } finally {
+            samsungButtonEvent = false
+            normalized.recycle()
+        }
+    }
+
+    /** Whether the S Pen's side button (or a second stylus button) is held during [event]. */
+    fun isStylusButtonHeld(event: MotionEvent): Boolean =
+        samsungButtonEvent ||
+            event.buttonState and (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_SECONDARY) != 0
+
+    private fun handleTouch(event: MotionEvent): Boolean {
         val handler = inputHandler
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -927,6 +957,12 @@ class PdfDocumentView @JvmOverloads constructor(
 
     companion object {
         private const val NO_POINTER = -1
+
+        // Samsung's MotionEvent actions for an S Pen touching the screen with its button held.
+        private const val SPEN_ACTION_DOWN = 211
+        private const val SPEN_ACTION_UP = 212
+        private const val SPEN_ACTION_MOVE = 213
+        private const val SPEN_ACTION_CANCEL = 214
         private const val PAGE_GAP_DP = 8f
         private const val MIN_ZOOM = 1f
         private const val MAX_ZOOM = 6f
