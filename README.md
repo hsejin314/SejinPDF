@@ -52,3 +52,10 @@ JDK 17과 Android SDK(API 35), NDK, CMake 3.22가 필요해요. 첫 빌드 때 G
 
 APK는 저장소에 있는 `app/debug.keystore`(비밀번호 `android`)로 서명돼요. 빌드마다 같은
 키를 써서 업데이트 설치가 가능하도록 하려는 것이니, 공개 배포용으로는 별도의 키를 쓰세요.
+
+## 라이선스
+
+Copyright 2026 hsejin314
+
+[Apache License 2.0](LICENSE)으로 배포해요. 앱에 함께 들어가는 PDFium과 그 안의 라이브러리,
+AndroidX·Material Components·Kotlin의 라이선스는 앱의 "오픈소스 라이선스" 메뉴에서 볼 수 있어요.
