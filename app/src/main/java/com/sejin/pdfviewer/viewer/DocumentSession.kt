@@ -168,7 +168,7 @@ class DocumentSession(
         fun writableTarget(context: Context, uri: Uri): Uri? {
             if (uri.scheme == ContentResolver.SCHEME_FILE) {
                 val file = uri.path?.let(::File)
-                return if (file != null && file.canWrite()) uri else null
+                return if (file != null && file.canWrite() && PdfDocument.isSharedStorageFile(uri)) uri else null
             }
             val granted = context.checkCallingOrSelfUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             if (granted == PackageManager.PERMISSION_GRANTED) return uri
@@ -180,8 +180,9 @@ class DocumentSession(
             } catch (e: Exception) {
                 null
             }
-            val file = path?.let(::File)
-            return if (file != null && file.isFile && file.canWrite()) Uri.fromFile(file) else null
+            val file = path?.let(::File) ?: return null
+            val target = Uri.fromFile(file)
+            return if (file.isFile && file.canWrite() && PdfDocument.isSharedStorageFile(target)) target else null
         }
 
         fun queryDisplayName(context: Context, uri: Uri, fallback: String): String {

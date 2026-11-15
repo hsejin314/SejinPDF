@@ -21,6 +21,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Fails if the committed gradle-wrapper.jar isn't an official Gradle release.
+      - uses: gradle/actions/wrapper-validation@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -29,16 +32,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build APK
-        run: ./gradlew --no-daemon assembleDebug
+        run: ./gradlew --no-daemon assembleRelease
 
       - name: Collect APK
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk out/SejinPDF.apk
+          cp app/build/outputs/apk/release/app-release.apk out/SejinPDF.apk
           # PDFium must be packaged next to the JNI library, or the app crashes on start.
           unzip -l out/SejinPDF.apk | grep -E 'lib/.*\.so' | tee native-libs.txt
           grep -q 'lib/arm64-v8a/libpdfium.so' native-libs.txt
           grep -q 'lib/arm64-v8a/libsejinpdf.so' native-libs.txt
+          unzip -l out/SejinPDF.apk | grep -q 'assets/licenses/pdfium-pdfium.txt'
 
       - uses: actions/upload-artifact@v4
         with:

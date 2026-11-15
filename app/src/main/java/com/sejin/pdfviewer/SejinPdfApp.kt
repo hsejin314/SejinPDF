@@ -15,5 +15,6 @@ class SejinPdfApp : Application() {
         PdfDocument.deleteLeftoverCopies(this)
         DocumentSession.deleteLeftoverSaves(this)
         FlattenedExport.deleteOldCopies(this)
+        RecentFilesStore(this).deleteBackedUpThumbnails()
     }
 }

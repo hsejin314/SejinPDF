@@ -285,6 +285,7 @@ class PdfDocument private constructor(
          * file, so call it off the main thread.
          */
         fun copyToWorkingFile(context: Context, uri: Uri): File {
+            if (uri.scheme == "file" && !isSharedStorageFile(uri)) throw PdfOpenException(PdfOpenException.Reason.NO_ACCESS)
             val file = File.createTempFile(COPY_PREFIX, ".pdf", context.cacheDir)
             try {
                 val input = context.contentResolver.openInputStream(uri)
@@ -319,6 +320,21 @@ class PdfDocument private constructor(
                 }
                 throw cause as? PdfOpenException ?: PdfOpenException(PdfOpenException.Reason.UNREADABLE, cause)
             }
+        }
+
+        /**
+         * Whether a file:// uri points into the phone's shared storage. The viewer is exported, so
+         * another app could otherwise make SejinPDF read, and later overwrite, its own private
+         * files (or other paths only SejinPDF can reach) by handing it a crafted file:// uri.
+         */
+        fun isSharedStorageFile(uri: Uri): Boolean {
+            val path = uri.path ?: return false
+            val canonical = try {
+                File(path).canonicalPath
+            } catch (e: IOException) {
+                return false
+            }
+            return canonical.startsWith("/storage/")
         }
 
         /** Deletes working files left behind by a previous process. */

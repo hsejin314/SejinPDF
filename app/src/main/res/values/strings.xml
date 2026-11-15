@@ -13,6 +13,7 @@
     <string name="clear_recent">최근 기록 모두 지우기</string>
     <string name="clear_recent_confirm">최근 파일 목록을 모두 지울까요? 파일 자체는 삭제되지 않아요.</string>
     <string name="clear">지우기</string>
+    <string name="open_source_licenses">오픈소스 라이선스</string>
     <string name="theme">테마</string>
     <string-array name="theme_options">
         <item>시스템 설정 따르기</item>

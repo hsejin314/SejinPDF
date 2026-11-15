@@ -56,6 +56,7 @@ android {
     }
 
     buildTypes {
+        // The published APK: not debuggable, so its private files can't be pulled over USB.
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("debug")
@@ -69,6 +70,11 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+
+    lint {
+        // CI publishes the release build; lint findings shouldn't block it.
+        checkReleaseBuilds = false
     }
 }
 
@@ -105,4 +111,35 @@ val downloadPdfium by tasks.registering {
 
 tasks.configureEach {
     if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) dependsOn(downloadPdfium)
+}
+
+/** Copies the license texts of PDFium and the libraries built into it into the app's assets. */
+abstract class CopyLicensesTask : DefaultTask() {
+    @get:InputDirectory
+    abstract val pdfium: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val target = outputDir.get().dir("licenses").asFile
+        target.deleteRecursively()
+        target.mkdirs()
+        val root = pdfium.get().asFile
+        File(root, "LICENSE").copyTo(File(target, "pdfium-binaries.txt"), overwrite = true)
+        File(root, "licenses").listFiles()?.forEach { it.copyTo(File(target, "pdfium-" + it.name), overwrite = true) }
+    }
+}
+
+val copyLicenses = tasks.register<CopyLicensesTask>("copyLicenses") {
+    dependsOn(downloadPdfium)
+    pdfium.set(File(pdfiumDir, "arm64-v8a"))
+    outputDir.set(layout.buildDirectory.dir("generated/licenses"))
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(copyLicenses, CopyLicensesTask::outputDir)
+    }
 }

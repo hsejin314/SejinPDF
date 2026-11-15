@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,6 +16,7 @@ import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -39,6 +41,7 @@ import com.sejin.pdfviewer.files.FileEntry
 import com.sejin.pdfviewer.files.GoogleDrive
 import java.io.File
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 /** Home screen: recently opened files, a file manager for the phone's storage, and a button to open a PDF. */
 class MainActivity : AppCompatActivity() {
@@ -121,6 +124,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 R.id.action_clear_recent -> {
                     confirmClearRecents()
+                    true
+                }
+                R.id.action_licenses -> {
+                    showLicenses()
                     true
                 }
                 else -> false
@@ -475,6 +482,34 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    /** Lists the license notices bundled in assets/licenses, for the libraries the app ships. */
+    private fun showLicenses() {
+        val files = assets.list(LICENSES_DIR)?.sorted() ?: return
+        val names = files.map { it.substringBeforeLast('.') }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.open_source_licenses)
+            .setItems(names) { _, which -> showLicense(names[which], files[which]) }
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    private fun showLicense(name: String, file: String) {
+        val text = assets.open("$LICENSES_DIR/$file").bufferedReader().use { it.readText() }
+        val padding = (20 * resources.displayMetrics.density).roundToInt()
+        val body = TextView(this).apply {
+            setText(text)
+            setTextIsSelectable(true)
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setPadding(padding, padding / 2, padding, padding)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(name)
+            .setView(ScrollView(this).apply { addView(body) })
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
     private fun confirmClearRecents() {
         MaterialAlertDialogBuilder(this)
             .setMessage(R.string.clear_recent_confirm)
@@ -493,5 +528,6 @@ class MainActivity : AppCompatActivity() {
         const val MENU_RENAME = 2
         const val MENU_DELETE = 3
         const val LIST_COLUMN_MIN_DP = 360
+        const val LICENSES_DIR = "licenses"
     }
 }

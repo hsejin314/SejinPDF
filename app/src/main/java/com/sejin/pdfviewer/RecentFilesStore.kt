@@ -75,7 +75,15 @@ class RecentFilesStore(context: Context) {
     }
 
     /** Where the first-page preview shown in the recent list is kept. */
-    fun thumbnailFile(uri: Uri): File = File(File(appContext.filesDir, "thumbnails"), sha1(uri.toString()) + ".png")
+    fun thumbnailFile(uri: Uri): File = File(File(appContext.noBackupFilesDir, THUMBNAILS), sha1(uri.toString()) + ".png")
+
+    /**
+     * Previews show document pages, so they live where backups and device transfers don't reach.
+     * Earlier versions kept them in backed-up storage; this removes those copies.
+     */
+    fun deleteBackedUpThumbnails() {
+        File(appContext.filesDir, THUMBNAILS).deleteRecursively()
+    }
 
     private fun forget(uri: Uri) {
         thumbnailFile(uri).delete()
@@ -108,5 +116,6 @@ class RecentFilesStore(context: Context) {
         private const val PREFS = "recent_files"
         private const val KEY_FILES = "files"
         private const val MAX_FILES = 50
+        private const val THUMBNAILS = "thumbnails"
     }
 }

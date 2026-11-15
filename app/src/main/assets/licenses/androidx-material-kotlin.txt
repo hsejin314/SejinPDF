@@ -1,0 +1,12 @@
+SejinPDF uses these libraries, each licensed under the Apache License, Version 2.0
+(full text in "apache-2.0"):
+
+- AndroidX Core, AppCompat, Activity, RecyclerView
+  Copyright The Android Open Source Project
+- Material Components for Android
+  Copyright Google LLC
+- Kotlin Standard Library
+  Copyright JetBrains s.r.o. and Kotlin Programming Language contributors
+
+PDF rendering and editing use PDFium, built by pdfium-binaries; their licenses and those
+of the libraries they include are listed separately.

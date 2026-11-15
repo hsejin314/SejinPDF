@@ -9,4 +9,8 @@
         android:id="@+id/action_clear_recent"
         android:title="@string/clear_recent"
         app:showAsAction="never" />
+    <item
+        android:id="@+id/action_licenses"
+        android:title="@string/open_source_licenses"
+        app:showAsAction="never" />
 </menu>
