@@ -46,12 +46,15 @@ android {
     }
 
     signingConfigs {
-        // A fixed key checked into the repo, so APKs from different CI runs can update each other.
-        getByName("debug") {
-            storeFile = file("debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+        // CI provides the release key; local release builds stay unsigned.
+        System.getenv("RELEASE_KEYSTORE")?.let { keystore ->
+            create("release") {
+                storeFile = file(keystore)
+                storeType = "pkcs12"
+                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
+                keyAlias = "sejinpdf"
+                keyPassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
+            }
         }
     }
 
@@ -59,7 +62,7 @@ android {
         // The published APK: not debuggable, so its private files can't be pulled over USB.
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 

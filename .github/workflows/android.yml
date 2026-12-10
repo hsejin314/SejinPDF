@@ -32,12 +32,31 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build APK
-        run: ./gradlew --no-daemon assembleRelease
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_KEYSTORE_PASSWORD" ]; then
+            export RELEASE_KEYSTORE="$RUNNER_TEMP/release.p12"
+            trap 'rm -f "$RELEASE_KEYSTORE"' EXIT
+            # Pasted secrets may pick up spaces or line breaks.
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d ' \r\n\t' | base64 -d > "$RELEASE_KEYSTORE"
+            RELEASE_KEYSTORE_PASSWORD="$(printf '%s' "$RELEASE_KEYSTORE_PASSWORD" | tr -d ' \r\n\t')"
+            export RELEASE_KEYSTORE_PASSWORD
+          fi
+          ./gradlew --no-daemon assembleRelease
 
       - name: Collect APK
         run: |
+          if [ ! -f app/build/outputs/apk/release/app-release.apk ]; then
+            echo "::error::The release APK is unsigned. Add the RELEASE_KEYSTORE_BASE64 and RELEASE_KEYSTORE_PASSWORD repository secrets (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
           mkdir -p out
           cp app/build/outputs/apk/release/app-release.apk out/SejinPDF.apk
+          bt="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$bt/apksigner" verify --print-certs out/SejinPDF.apk
           # PDFium must be packaged next to the JNI library, or the app crashes on start.
           unzip -l out/SejinPDF.apk | grep -E 'lib/.*\.so' | tee native-libs.txt
           grep -q 'lib/arm64-v8a/libpdfium.so' native-libs.txt

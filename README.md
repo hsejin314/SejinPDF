@@ -50,9 +50,6 @@ JDK 17과 Android SDK(API 35), NDK, CMake 3.22가 필요해요. 첫 빌드 때 G
 # app/build/outputs/apk/debug/app-debug.apk
 ```
 
-APK는 저장소에 있는 `app/debug.keystore`(비밀번호 `android`)로 서명돼요. 빌드마다 같은
-키를 써서 업데이트 설치가 가능하도록 하려는 것이니, 공개 배포용으로는 별도의 키를 쓰세요.
-
 ## 라이선스
 
 Copyright 2026 hsejin314
