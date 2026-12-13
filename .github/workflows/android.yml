@@ -41,9 +41,20 @@ jobs:
             export RELEASE_KEYSTORE="$RUNNER_TEMP/release.p12"
             trap 'rm -f "$RELEASE_KEYSTORE"' EXIT
             # Pasted secrets may pick up spaces or line breaks.
-            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d ' \r\n\t' | base64 -d > "$RELEASE_KEYSTORE"
+            keystore_base64="$(printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d ' \r\n\t')"
             RELEASE_KEYSTORE_PASSWORD="$(printf '%s' "$RELEASE_KEYSTORE_PASSWORD" | tr -d ' \r\n\t')"
             export RELEASE_KEYSTORE_PASSWORD
+            # Says which secret is off without printing either one.
+            echo "Release key secrets: ${#keystore_base64} base64 characters, password ${#RELEASE_KEYSTORE_PASSWORD} characters"
+            if ! printf '%s' "$keystore_base64" | base64 -d > "$RELEASE_KEYSTORE"; then
+              echo "::error::RELEASE_KEYSTORE_BASE64 isn't valid base64 (${#keystore_base64} characters)."
+              exit 1
+            fi
+            if ! keytool -list -keystore "$RELEASE_KEYSTORE" -storetype pkcs12 -alias sejinpdf \
+                -storepass:env RELEASE_KEYSTORE_PASSWORD > "$RUNNER_TEMP/keytool.txt" 2>&1; then
+              echo "::error::The release key secrets don't open the key ($(stat -c %s "$RELEASE_KEYSTORE") bytes): $(grep -m1 'keytool error' "$RUNNER_TEMP/keytool.txt")"
+              exit 1
+            fi
           fi
           ./gradlew --no-daemon assembleRelease
 
