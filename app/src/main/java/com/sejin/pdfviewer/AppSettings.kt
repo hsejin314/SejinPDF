@@ -18,9 +18,14 @@ object AppSettings {
         AppCompatDelegate.MODE_NIGHT_YES,
     )
 
-    /** Screen orientations offered in the viewer: follow the sensor, portrait, landscape. */
+    /**
+     * Screen orientations offered in the viewer: follow the device, portrait, landscape.
+     * "Follow the device" uses the sensor even when the phone's auto-rotate is off (the Galaxy
+     * default); otherwise a landscape screen could only be turned back with the rotate button
+     * in the navigation bar, which is hidden while reading full screen.
+     */
     val ORIENTATIONS = intArrayOf(
-        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+        ActivityInfo.SCREEN_ORIENTATION_SENSOR,
         ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT,
         ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE,
     )
@@ -42,8 +47,9 @@ object AppSettings {
         prefs(context).edit().putBoolean(KEY_NIGHT_PAGES, enabled).apply()
     }
 
+    /** One of [ORIENTATIONS]; values saved by older versions count as following the device. */
     fun orientation(context: Context): Int =
-        prefs(context).getInt(KEY_ORIENTATION, ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+        prefs(context).getInt(KEY_ORIENTATION, ORIENTATIONS[0]).takeIf { it in ORIENTATIONS } ?: ORIENTATIONS[0]
 
     fun setOrientation(context: Context, orientation: Int) {
         prefs(context).edit().putInt(KEY_ORIENTATION, orientation).apply()
