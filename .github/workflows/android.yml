@@ -34,9 +34,20 @@ jobs:
       - name: Build APK
         shell: bash
         env:
+          RELEASE_KEY: ${{ secrets.RELEASE_KEY }}
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
         run: |
+          # RELEASE_KEY holds both in one value, "password:base64", so there is one secret to set.
+          if [ -n "$RELEASE_KEY" ]; then
+            RELEASE_KEY="$(printf '%s' "$RELEASE_KEY" | tr -d ' \r\n\t')"
+            if [ "${RELEASE_KEY#*:}" = "$RELEASE_KEY" ]; then
+              echo "::error::RELEASE_KEY should hold the whole key file, password:base64 (it has ${#RELEASE_KEY} characters and no colon)."
+              exit 1
+            fi
+            RELEASE_KEYSTORE_PASSWORD="${RELEASE_KEY%%:*}"
+            RELEASE_KEYSTORE_BASE64="${RELEASE_KEY#*:}"
+          fi
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_KEYSTORE_PASSWORD" ]; then
             export RELEASE_KEYSTORE="$RUNNER_TEMP/release.p12"
             trap 'rm -f "$RELEASE_KEYSTORE"' EXIT
@@ -47,7 +58,7 @@ jobs:
             # Says which secret is off without printing either one.
             echo "Release key secrets: ${#keystore_base64} base64 characters, password ${#RELEASE_KEYSTORE_PASSWORD} characters"
             if ! printf '%s' "$keystore_base64" | base64 -d > "$RELEASE_KEYSTORE"; then
-              echo "::error::RELEASE_KEYSTORE_BASE64 isn't valid base64 (${#keystore_base64} characters)."
+              echo "::error::The release key's base64 isn't valid (${#keystore_base64} characters)."
               exit 1
             fi
             if ! keytool -list -keystore "$RELEASE_KEYSTORE" -storetype pkcs12 -alias sejinpdf \
@@ -61,7 +72,7 @@ jobs:
       - name: Collect APK
         run: |
           if [ ! -f app/build/outputs/apk/release/app-release.apk ]; then
-            echo "::error::The release APK is unsigned. Add the RELEASE_KEYSTORE_BASE64 and RELEASE_KEYSTORE_PASSWORD repository secrets (Settings > Secrets and variables > Actions)."
+            echo "::error::The release APK is unsigned. Add the RELEASE_KEY repository secret (Settings > Secrets and variables > Actions)."
             exit 1
           fi
           mkdir -p out
